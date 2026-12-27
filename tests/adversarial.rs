@@ -216,6 +216,15 @@ fn hidden_text(query: &str) -> String {
             "<div style='position:absolute;left:0;top:0;width:400px;height:60px;z-index:1;background:#ddd'></div>"
                 .into()
         }
+        ("form_names", bad) => format!(
+            "<form style='pointer-events:none'><input name=parentNode><input name=parentElement><input name=ownerDocument></form>\
+            <div style='position:absolute;left:0;top:{}px;width:400px;height:60px;background:#ddd;pointer-events:none'></div>",
+            if bad { 0 } else { 200 }
+        ),
+        ("component_layers", bad) => format!(
+            "<div style='position:absolute;left:0;top:0;width:400px;height:60px;z-index:{};background:#fff'>Payment saved</div>",
+            if bad { 5 } else { 0 }
+        ),
         _ => String::new(),
     };
     let text = match (kind, broken) {
@@ -225,6 +234,12 @@ fn hidden_text(query: &str) -> String {
         ),
         _ => "Payment saved".into(),
     };
+    if kind == "component_layers" {
+        return format!(
+            "<div><template shadowrootmode=open><i style='position:absolute;left:0;top:0;width:400px;height:60px;z-index:9'></i>\
+            <p id=t style='position:absolute;left:0;top:0;margin:0;z-index:1'>{text}</p></template></div>{cover}"
+        );
+    }
     format!("<div id=t style='{style}'>{text}</div>{cover}")
 }
 
@@ -588,6 +603,8 @@ fn unreadable_text_is_reported(c: &Ctx) {
         ("cover", "covered"),
         ("drawn_copy", "covered"),
         ("own_layer", "covered"),
+        ("form_names", "covered"),
+        ("component_layers", "covered"),
         ("offscreen", "not_painted"),
         ("ellipsis", "clipped"),
     ];

@@ -4,15 +4,25 @@
   const documentPrefix = Math.random().toString(36).slice(2, 7);
   let nextRef = 1, armed = null, generation = 0;
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+  const getter = (type, key) => { const { get } = Object.getOwnPropertyDescriptor(type.prototype, key); return el => get.call(el); };
+  const parentNodeOf = getter(Node, 'parentNode'), parentElementOf = getter(Node, 'parentElement');
+  const documentOf = getter(Node, 'ownerDocument'), windowOf = getter(Document, 'defaultView');
+  const shadowOf = getter(Element, 'shadowRoot'), tagOf = getter(Element, 'localName'), hostOf = getter(ShadowRoot, 'host');
+  const treeOf = node => { for (let up; (up = parentNodeOf(node)); node = up); return node; };
+  const isShadow = node => node.nodeType === Node.DOCUMENT_FRAGMENT_NODE && 'host' in node;
+  const parentAcrossShadow = node => parentNodeOf(node) || (isShadow(node) ? hostOf(node) : null);
+  const shadowHostOf = node => isShadow(treeOf(node)) ? hostOf(treeOf(node)) : null;
+  const boxParentOf = el => parentElementOf(el) || shadowHostOf(el);
   const fail = (kind, message, extra) => ({ err: { kind, message, ...extra } });
 
   function roots(root = document, found = []) {
     const elements = Array.from(root.querySelectorAll('*')), framed = root.querySelector('iframe,frame');
     found.push({ root, elements });
     for (const el of elements) {
-      if (el.shadowRoot) roots(el.shadowRoot, found);
+      const shadow = shadowOf(el);
+      if (shadow) roots(shadow, found);
       if (!framed) continue;
-      if (el.localName === 'iframe' || el.localName === 'frame') {
+      if (tagOf(el) === 'iframe' || tagOf(el) === 'frame') {
         let doc = null;
         try { doc = el.contentDocument; } catch {}
         if (doc) roots(doc, found);
@@ -32,7 +42,7 @@
     }
     return [x, y];
   }
-  const styleOf = el => el.ownerDocument.defaultView.getComputedStyle(el);
+  const styleOf = el => windowOf(documentOf(el)).getComputedStyle(el);
   const shown = el => el.getClientRects().length > 0 && styleOf(el).visibility === 'visible' &&
     el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
 
@@ -137,12 +147,12 @@
     while (hit?.shadowRoot) { const inner = hit.shadowRoot.elementFromPoint(x, y); if (!inner || inner === hit) break; hit = inner; }
     return hit;
   };
-  const inside = (el, node) => { for (let n = node; n; n = n.parentNode || n.host) if (n === el) return true; return false; };
+  const inside = (el, node) => { for (let n = node; n; n = parentAcrossShadow(n)) if (n === el) return true; return false; };
 
   function mayHideFromHitTests(el, target) {
-    if (el.localName === 'use') return true;
+    if (tagOf(el) === 'use') return true;
     if (styleOf(el).pointerEvents === 'auto') return false;
-    return el.ownerDocument !== target.ownerDocument || inside(target, el) || inside(el, target) || opaque(el);
+    return documentOf(el) !== documentOf(target) || inside(target, el) || inside(el, target) || opaque(el);
   }
   function includePointerTransparentLayers(all, target) {
     if (!all.some(({ elements }) => elements.some(el => mayHideFromHitTests(el, target)))) return () => {};
@@ -154,26 +164,42 @@
     });
     return () => undo.forEach(f => f());
   }
-  function* stack(root, x, y) {
-    for (const el of root.elementsFromPoint(x, y)) {
-      if (el.getRootNode() !== root) continue;
-      if (el.shadowRoot) yield* stack(el.shadowRoot, x, y);
-      yield el;
+  const belongsToHost = (host, el) => {
+    for (let n = el; n; n = shadowHostOf(n)) if (n === host) return true;
+    return false;
+  };
+  function splitWhereOthersCover(host, layers) {
+    const runs = [];
+    let open = false;
+    for (const el of layers) {
+      const own = belongsToHost(host, el);
+      if (own && open) runs.at(-1).push(el); else if (own) runs.push([el]);
+      open = own;
     }
+    return runs;
+  }
+  function stack(root, x, y) {
+    const runsOf = new Map();
+    return root.elementsFromPoint(x, y).flatMap(el => {
+      const shadow = shadowOf(el);
+      if (!shadow || treeOf(el) !== root) return [el];
+      if (!runsOf.has(el)) runsOf.set(el, splitWhereOthersCover(el, stack(shadow, x, y)));
+      return runsOf.get(el).shift() ?? [el];
+    });
   }
   function opaque(el) {
     const c = styleOf(el).backgroundColor, a = c.match(/\/\s*([\d.]+)\)$/) || c.match(/^rgba\(.*,\s*([\d.]+)\)$/);
-    let o = a && !/^(img|video|canvas)$/.test(el.localName) ? +a[1] : 1;
-    for (let n = el; n && o >= 0.9; n = n.parentElement || n.getRootNode().host) o *= +styleOf(n).opacity;
+    let o = a && !/^(img|video|canvas)$/.test(tagOf(el)) ? +a[1] : 1;
+    for (let n = el; n && o >= 0.9; n = boxParentOf(n)) o *= +styleOf(n).opacity;
     return o >= 0.9;
   }
   function opaqueCoverAt(el, x, y) {
     for (;;) {
-      for (const top of stack(el.ownerDocument, x, y)) {
+      for (const top of stack(documentOf(el), x, y)) {
         if (inside(el, top) || inside(top, el)) break;
         if (opaque(top)) return top;
       }
-      const w = el.ownerDocument.defaultView; if (w === window) return null;
+      const w = windowOf(documentOf(el)); if (w === window) return null;
       el = w.frameElement;
       const b = el.getBoundingClientRect(); x += b.x + el.clientLeft; y += b.y + el.clientTop;
     }
@@ -261,7 +287,7 @@
       r = n;
     };
     const doc = el.ownerDocument;
-    for (let n = el; n && n !== doc.documentElement; n = n.parentElement || n.getRootNode().host) {
+    for (let n = el; n && n !== doc.documentElement; n = boxParentOf(n)) {
       const s = styleOf(n);
       if (n === doc.body || s.display === 'inline') continue;
       const paint = /paint|strict|content/.test(s.contain);
@@ -308,7 +334,7 @@
       return { miss: 'text_mismatch', observed: observed.slice(0, 400), rect: el.getBoundingClientRect() };
     if (!shown(el)) return { miss: 'hidden', observed };
     const [parts, partial] = field ? [[], false] : words(el, spec.contains && spec.text != null ? norm(spec.text) : null);
-    const around = el.parentElement || el.getRootNode().host || el;
+    const around = boxParentOf(el) || el;
     const boxes = parts.length ? parts : [[null, el.getBoundingClientRect(), around]];
     const why = field ? 'a form control is checked by its value, not by its pixels'
       : partial ? 'only the first 80 words were looked at' : parts.length ? undefined : 'there are no words to look for in the pixels';
