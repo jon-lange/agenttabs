@@ -19,6 +19,7 @@ agenttabs close -s SESSION | status | stop | daemon
 agenttabs rpc                         JSON lines on stdin and stdout, for long-lived clients
 
  locators: 'role=button[Save]'  'label=Name'  'text=Saved'  'ref=ab12c-3'  '#any .css'
+ AGENTTABS_PARK_S=N   put a page away after N idle seconds to save memory; it must then be opened again
  exit codes: 0 passed, 1 failed, 2 wrong usage, 3 no browser or daemon";
 
 fn usage(m: impl Into<String>) -> Error {

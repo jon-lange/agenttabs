@@ -2,7 +2,7 @@ use super::browser::{Browser, Options};
 use crate::{Error, Result, transport::TabState};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
@@ -73,7 +73,7 @@ pub(super) struct Tabs {
     pub(super) browser: Arc<Browser>,
     pub(super) context: String,
     pub(super) page: Option<Page>,
-    pub(super) released: bool,
+    pub(super) unreported: VecDeque<String>,
 }
 
 impl Drop for Tabs {
@@ -87,6 +87,8 @@ impl Drop for Tabs {
 
 #[derive(Default)]
 pub(super) struct Session {
+    pub(super) claimed: bool,
+    pub(super) lost: Mutex<Option<&'static str>>,
     pub(super) serial: u64,
     pub(super) closing: AtomicBool,
     pub(super) gate: Gate,
@@ -107,6 +109,7 @@ pub struct Engine {
     pub(super) opt: Options,
     pub(super) browser: Mutex<Option<Arc<Browser>>>,
     pub(super) sessions: Mutex<HashMap<String, Arc<Session>>>,
+    pub(super) expired: Mutex<HashSet<String>>,
     pub(super) gate: Gate,
     pub(super) tokens: AtomicU64,
 }

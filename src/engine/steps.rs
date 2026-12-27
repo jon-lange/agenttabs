@@ -8,6 +8,7 @@ impl Run<'_> {
         if let Some(url) = req["url"].as_str() {
             let t = Instant::now();
             self.goto(url)?;
+            *crate::recover(&self.slot.lost) = None;
             reply["timing"]["open_ms"] = json!(ms(t));
         }
         self.page()?;

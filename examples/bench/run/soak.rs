@@ -280,7 +280,34 @@ fn drift(batches: &[Batch], limits: &Value) -> Value {
     json!({"first":first,"last":last,"delta":delta,"within":within(&delta,&caps)})
 }
 
+struct Live {
+    client: Client,
+    session: String,
+    draft: String,
+}
+
+impl Live {
+    fn open(dir: &Path, n: usize) -> Self {
+        let mut live = Self { client: Client::new(dir, APP), session: format!("live{n}"), draft: format!("draft {n}") };
+        let r = live.client.rpc(json!({"session":live.session,"url":live.client.server.url,"shot":"none",
+            "steps":[{"fill":{"label":"Name"},"value":live.draft}]}));
+        assert_eq!(r["ok"], true, "{r}");
+        live
+    }
+
+    fn keeps_its_draft(&mut self) -> bool {
+        let r = self.client.rpc(json!({"session":self.session,"steps":[{"read":{"label":"Name"}}]}));
+        r["ok"] == true && r["steps"][0]["read"] == json!(self.draft) && r.get("recovered_from").is_none()
+    }
+}
+
+fn passing(status: &Value) -> usize {
+    let sessions = status["sessions"].as_array().unwrap();
+    sessions.iter().filter(|s| !s["session"].as_str().unwrap().starts_with("live")).count()
+}
+
 struct Run {
+    live: Vec<Live>,
     daemon: Daemon,
     watch: UnixStream,
     browser: Option<u64>,
@@ -299,10 +326,10 @@ impl Run {
             thread::park_timeout(ms(250));
             let state = status(&self.watch);
             let (sample, parts) = footprint(self.daemon.child.id(), self.browser, |_| {});
-            if state["sessions"] != json!([])
+            if passing(&state) != 0
                 || state["active"] != 0
                 || state["browser_pid"].as_u64() != self.browser
-                || parts["renderers"] != 0.
+                || self.live.is_empty() && parts["renderers"] != 0.
                 || parts["daemon"] == 0.
                 || if self.browser.is_some() { parts["browser"] == 0. } else { sample.procs != 1 }
             {
@@ -377,7 +404,7 @@ impl Run {
             && saw_browser
             && status_before["pid"] == self.daemon.child.id()
             && browser == self.browser
-            && status_before["sessions"].as_array().is_some_and(|s| s.len() == n);
+            && passing(&status_before) == n;
         jobs.swap(0, chosen);
         parallel(&mut jobs[1..], Job::close);
         let job = &mut jobs[0];
@@ -394,7 +421,7 @@ impl Run {
         let after = status(&self.watch);
         let retired = after.get("browser_pid") == Some(&Value::Null);
         let clean = empty
-            && after["sessions"] == json!([])
+            && passing(&after) == 0
             && if retired {
                 let pid = self.daemon.child.id();
                 wait(|| pids_by_type(ProcFilter::ByProgramGroup { pgrpid: pid }).is_ok_and(|p| p == [pid]))
@@ -409,11 +436,13 @@ impl Run {
         }).collect();
         self.done += n;
         self.unexpected += jobs.iter().filter(|j| j.result.is_err()).count();
-        let ok = budget && measured && clean && self.unexpected == 0;
+        let turn = self.done / n % self.live.len().max(1);
+        let kept = self.live.get_mut(turn).is_none_or(Live::keeps_its_draft);
+        let ok = budget && measured && clean && kept && self.unexpected == 0;
         println!(
             "{}",
             json!({"done":self.done,"unexpected":self.unexpected,"outcomes":outcomes,"retired":retired,
-            "browser_pid":browser,"mib":sample.mib,"by_type_mib":parts,"usage":usage,"within":budget,"measured":measured,"clean":clean,"ok":ok})
+            "browser_pid":browser,"mib":sample.mib,"by_type_mib":parts,"usage":usage,"within":budget,"measured":measured,"clean":clean,"live_kept":kept,"ok":ok})
         );
         if ok {
             self.batches.push(Batch { mib: sample.mib, times: jobs.iter().map(|j| j.latency).collect() });
@@ -423,6 +452,9 @@ impl Run {
 
     fn finish(&mut self) -> bool {
         let pid = self.daemon.child.id();
+        for mut live in self.live.drain(..) {
+            live.client.rpc(json!({"op":"close","session":live.session}));
+        }
         let sessions = status(&self.watch)["sessions"].clone();
         let stopped = self.daemon.stop();
         let dir = self.daemon.dir.path();
@@ -441,7 +473,7 @@ impl Run {
 }
 
 pub fn run() {
-    let a = args(json!({"clients":10,"count":0,"seconds":0,"seed":1,"binary":BIN}));
+    let a = args(json!({"clients":10,"live":0,"count":0,"seconds":0,"seed":1,"binary":BIN}));
     let clients = count(&a["clients"]);
     let seconds = num(&a["seconds"]);
     let total = a["count"].as_u64().unwrap() as usize;
@@ -451,21 +483,25 @@ pub fn run() {
     let daemon = Daemon::start(a["binary"].as_str().unwrap(), None);
     let watch = UnixStream::connect(daemon.dir.path().join("run.sock")).unwrap();
     watch.set_read_timeout(Some(ms(5000))).unwrap();
-    let caps =
-        json!({"fds":limits["fds"],"processes":limits["processes"],"shots":clients*count(&limits["shots_per_client"])});
+    let live = a["live"].as_u64().unwrap() as usize;
+    let caps = json!({"fds":count(&limits["fds"])+64*live,"processes":count(&limits["processes"])+2*live,"shots":clients*count(&limits["shots_per_client"])});
     println!(
         "{}",
-        json!({"seed":a["seed"],"clients":clients,"count":total,"seconds":seconds,
+        json!({"seed":a["seed"],"clients":clients,"live":live,"count":total,"seconds":seconds,
         "daemon_pid":daemon.child.id(),"version":limits["version"],"caps":caps})
     );
-    let mut run = Run { daemon, watch, browser: None, caps, batches: vec![], done: 0, unexpected: 0 };
+    let live = (0..live).map(|n| Live::open(daemon.dir.path(), n)).collect();
+    let mut run = Run { live, daemon, watch, browser: None, caps, batches: vec![], done: 0, unexpected: 0 };
     let start = Instant::now();
     let mut cases = vec![];
     let mut ok = true;
     let mut first = true;
     while if total > 0 { run.done < total } else { start.elapsed().as_secs_f64() < seconds } {
         if cases.is_empty() {
-            cases = rng.order(vec!["clipped", "stale", "disconnect", "crash"]);
+            cases = rng.order(vec!["clipped", "stale", "disconnect"]);
+            if run.live.is_empty() {
+                cases.insert(rng.below(4), "crash");
+            }
         }
         let n = if total > 0 { clients.min(total - run.done) } else { clients };
         if !run.batch(n, cases.pop().unwrap(), rng.below(n)) {

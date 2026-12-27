@@ -83,6 +83,15 @@ fn validate(req: &Value) -> Result<()> {
     Ok(())
 }
 
+fn what_was_lost(kind: &str) -> &'static str {
+    match kind {
+        "browser_crashed" => "the browser exited; this session's page and storage are gone",
+        "session_expired" => "this session was closed after a long idle time; its page and storage are gone",
+        "page_released" => "this page was put away while idle and its state is gone",
+        _ => "the page's process ended and its state is gone",
+    }
+}
+
 impl Engine {
     pub fn new(opt: Options) -> Self {
         for abandoned in ["profiles", "shots"] {
@@ -92,6 +101,7 @@ impl Engine {
             opt,
             browser: Mutex::default(),
             sessions: Mutex::default(),
+            expired: Mutex::default(),
             gate: Gate::default(),
             tokens: AtomicU64::new(1),
         }
@@ -119,7 +129,7 @@ impl Engine {
             .map(|(n, s)| {
                 json!({
                         "session": n, "busy": crate::recover(&s.gate.state).0 > 0,
-                        "parked": s.tabs.try_lock().is_ok_and(|t| t.as_ref().is_some_and(|t| t.released)),
+                        "parked": *crate::recover(&s.lost) == Some("page_released"),
                 "idle_s": crate::recover(&s.used).map(|t| t.elapsed().as_secs()),
                     })
             })
@@ -149,15 +159,21 @@ impl Engine {
         }
     }
 
-    fn slot(&self) -> Arc<Session> {
-        Arc::new(Session { serial: self.tokens.fetch_add(1, Ordering::Relaxed), ..Session::default() })
+    fn slot(&self, name: &str, claimed: bool) -> Arc<Session> {
+        let expired = crate::recover(&self.expired).remove(name) && !claimed;
+        Arc::new(Session {
+            serial: self.tokens.fetch_add(1, Ordering::Relaxed),
+            claimed,
+            lost: Mutex::new(expired.then_some("session_expired")),
+            ..Session::default()
+        })
     }
 
     pub fn claim(&self, name: &str) -> bool {
         let mut sessions = crate::recover(&self.sessions);
         let free = !sessions.contains_key(name);
         if free {
-            sessions.insert(name.into(), self.slot());
+            sessions.insert(name.into(), self.slot(name, true));
         }
         free
     }
@@ -166,10 +182,13 @@ impl Engine {
         let mut sessions = crate::recover(&self.sessions);
         let old: Vec<_> = sessions
             .iter()
-            .filter(|(_, s)| Arc::strong_count(s) == 1 && crate::recover(&s.used).is_some_and(|t| t.elapsed() > idle))
+            .filter(|(_, s)| {
+                !s.claimed && Arc::strong_count(s) == 1 && crate::recover(&s.used).is_some_and(|t| t.elapsed() > idle)
+            })
             .map(|(n, _)| n.clone())
             .collect();
         let old: Vec<_> = old.into_iter().filter_map(|n| sessions.remove_entry(&n)).collect();
+        crate::recover(&self.expired).extend(old.iter().map(|(n, _)| n.clone()));
         drop(sessions);
         for (name, slot) in old {
             self.discard(&name, &slot);
@@ -180,16 +199,16 @@ impl Engine {
         let sessions: Vec<_> = crate::recover(&self.sessions).values().cloned().collect();
         let never = AtomicBool::new(false);
         for slot in &sessions {
+            let Ok(_mine) = slot.gate.enter(1, Deadline { end: Instant::now(), cancel: &never }) else { continue };
+            let Ok(mut guard) = slot.tabs.lock() else { continue };
             if crate::recover(&slot.used).is_none_or(|t| t.elapsed() < idle) {
                 continue;
             }
-            let Ok(_mine) = slot.gate.enter(1, Deadline { end: Instant::now(), cancel: &never }) else { continue };
-            let Ok(mut guard) = slot.tabs.lock() else { continue };
             let Some(tabs) = guard.as_mut().filter(|t| t.page.is_some()) else { continue };
-            if tabs.page.as_ref().is_some_and(|p| p.state.lock().problems.is_empty()) {
-                tabs.discard_page();
-                tabs.released = true;
-            }
+            tabs.unreported =
+                tabs.page.as_ref().map(|p| std::mem::take(&mut p.state.lock().problems)).unwrap_or_default();
+            tabs.discard_page();
+            *crate::recover(&slot.lost) = Some("page_released");
         }
     }
 
@@ -221,7 +240,7 @@ impl Engine {
             return Err(Error::new("bad_request", "session must be 1 to 64 letters, digits, - or _"));
         }
         let end = start + Duration::from_millis(req["deadline_ms"].as_u64().unwrap_or(10_000).clamp(1, 600_000));
-        let slot = self.sessions.lock()?.entry(name.into()).or_insert_with(|| self.slot()).clone();
+        let slot = self.sessions.lock()?.entry(name.into()).or_insert_with(|| self.slot(name, false)).clone();
         *crate::recover(&slot.used) = Some(start);
         let deadline = Deadline { end, cancel };
         let _mine = slot.gate.enter(1, deadline)?;
@@ -246,25 +265,20 @@ impl Engine {
         reply: &mut Value,
     ) -> Result<()> {
         let url = req["url"].as_str();
-        let lost = guard.as_ref().and_then(|t| match &t.page {
-            _ if t.browser.wire.closed() => {
-                Some(("browser_crashed", "the browser exited; this session's page and storage are gone".to_owned()))
-            }
-            Some(p) => p.state.lock().dead.clone().map(|d| ("page_crashed", d)),
-            None if t.released => Some((
-                "page_released",
-                "this page was put away while idle and its state is gone; nothing was done".into(),
-            )),
-            None => None,
-        });
-        if let Some((kind, message)) = lost {
-            if kind == "browser_crashed" {
+        if let Some(t) = guard.as_mut() {
+            if t.browser.wire.closed() {
+                *crate::recover(&slot.lost) = Some("browser_crashed");
                 *guard = None;
-            } else if let Some(t) = guard.as_mut() {
+            } else if t.page.as_ref().is_some_and(|p| p.state.lock().dead.is_some()) {
+                *crate::recover(&slot.lost) = Some("page_crashed");
+            }
+        }
+        if let Some(kind) = *crate::recover(&slot.lost) {
+            if let Some(t) = guard.as_mut() {
                 t.discard_page();
             }
             if url.is_none() {
-                return Err(Error::new(kind, format!("{message}; open the url again")));
+                return Err(Error::new(kind, format!("{}; nothing was done, open the url again", what_was_lost(kind))));
             }
             reply["recovered_from"] = json!(kind);
         }
@@ -277,7 +291,12 @@ impl Engine {
                 .wire
                 .call(None, "Target.createBrowserContext", json!({"disposeOnDetach": true}))
                 .map_err(|e| Error::new("browser", e))?;
-            *guard = Some(Tabs { context: field(&made, "browserContextId")?, browser, page: None, released: false });
+            *guard = Some(Tabs {
+                context: field(&made, "browserContextId")?,
+                browser,
+                page: None,
+                unreported: Default::default(),
+            });
         }
         let mut run = Run {
             engine: self,

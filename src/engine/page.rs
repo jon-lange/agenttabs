@@ -82,6 +82,7 @@ impl Run<'_> {
         let session = field(&got, "sessionId")?;
         let main_frame_id = &target;
         let state = self.wire().track(&session, main_frame_id);
+        state.lock().problems = std::mem::take(&mut self.tabs.unreported);
         self.tabs.page = Some(Page { target, session: session.clone(), state });
         let mut waiting = Vec::new();
         for (method, params) in [
@@ -103,7 +104,6 @@ impl Run<'_> {
     pub(super) fn goto(&mut self, url: &str) -> Result<()> {
         if self.tabs.page.is_none() {
             self.open_tab().inspect_err(|_| self.tabs.discard_page())?;
-            self.tabs.released = false;
         }
         let page = self.page()?;
         page.state.lock().inflight.clear();

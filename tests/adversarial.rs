@@ -753,28 +753,49 @@ fn busy(engine: &Engine, session: &str) -> bool {
     status["sessions"].as_array().unwrap().iter().any(|s| s["session"] == session && s["busy"] == true)
 }
 
-fn a_released_page_does_nothing_until_it_is_opened_again(c: &Ctx) {
-    let own = Own::new();
-    let run = |url: Option<&str>, steps: Value| {
-        let mut request = json!({"session": "draft", "steps": steps});
-        if let Some(url) = url {
-            request["url"] = json!(url);
+fn a_lost_page_does_nothing_until_it_is_opened_again(c: &Ctx) {
+    type Lose = fn(&Engine);
+    let ways: [(&str, Lose); 2] =
+        [("page_released", |e| e.park(Duration::ZERO)), ("session_expired", |e| e.sweep(Duration::ZERO))];
+    for (kind, lose) in ways {
+        let own = Own::new();
+        let run = |url: Option<&str>, steps: Value, deadline: u64| {
+            let mut request = json!({"session": "draft", "steps": steps, "deadline_ms": deadline});
+            if let Some(url) = url {
+                request["url"] = json!(url);
+            }
+            call(&own.engine, request)
+        };
+        let address = c.site.url(&format!("/draft?{kind}"));
+        ok(&run(Some(&address), json!([]), 10000));
+        lose(&own.engine);
+        for steps in [json!([click("button")]), json!([{"read": {"css": "button"}}]), json!([])] {
+            fails(&run(None, steps, 10000), kind);
         }
-        call(&own.engine, request)
-    };
-    let address = c.site.url("/draft?released");
-    ok(&run(Some(&address), json!([])));
-    own.engine.park(Duration::ZERO);
-    assert_eq!(own.engine.status()["sessions"][0]["parked"], true);
-    for steps in [json!([click("button")]), json!([{"read": {"css": "button"}}]), json!([click("button")])] {
-        fails(&run(None, steps), "page_released");
+        let interrupted = run(Some(&c.site.url(&format!("/hold/{kind}"))), json!([]), 300);
+        assert_eq!((&interrupted["ok"], &interrupted["recovered_from"]), (&json!(false), &json!(kind)));
+        fails(&run(None, json!([]), 10000), kind);
+        c.site.release_all_held_requests(kind);
+        fails(&run(None, json!([click("button")]), 10000), kind);
+        assert_eq!(c.site.count(&format!("POST /sent?{kind}")), 0);
+        let opened = run(Some(&address), json!([{"read": {"css": "button"}}]), 10000);
+        ok(&opened);
+        assert_eq!(opened["recovered_from"], kind, "{opened:#}");
+        let next = run(None, json!([click("button")]), 10000);
+        ok(&next);
+        assert!(next.get("recovered_from").is_none(), "{next:#}");
+        c.site.arrived(&format!("POST /sent?{kind}"));
+        own.engine.shutdown();
     }
-    assert_eq!(c.site.count("POST /sent?released"), 0);
-    let opened = run(Some(&address), json!([{"read": {"css": "button"}}]));
-    ok(&opened);
-    assert_eq!(opened["recovered_from"], "page_released", "{opened:#}");
-    ok(&run(None, json!([click("button")])));
-    c.site.arrived("POST /sent?released");
+}
+
+fn a_claimed_session_never_expires_under_its_client(c: &Ctx) {
+    let own = Own::new();
+    assert!(own.engine.claim("mine"));
+    ok(&call(&own.engine, json!({"session": "mine", "url": c.site.url("/settled"), "ephemeral": true})));
+    own.engine.sweep(Duration::ZERO);
+    assert!(!own.engine.claim("mine"), "another client could take the name");
+    ok(&call(&own.engine, json!({"session": "mine", "ephemeral": true, "steps": [{"read": {"css": "#t"}}]})));
     own.engine.shutdown();
 }
 
@@ -1008,7 +1029,8 @@ const CASES: &[Case] = &[
     ("a_lost_renderer_or_browser_is_local", a_lost_renderer_or_browser_is_local),
     ("a_client_that_leaves_takes_only_its_ephemeral_sessions", a_client_that_leaves_takes_only_its_ephemeral_sessions),
     ("a_click_waits_for_the_reloaded_page", a_click_waits_for_the_reloaded_page),
-    ("a_released_page_does_nothing_until_it_is_opened_again", a_released_page_does_nothing_until_it_is_opened_again),
+    ("a_lost_page_does_nothing_until_it_is_opened_again", a_lost_page_does_nothing_until_it_is_opened_again),
+    ("a_claimed_session_never_expires_under_its_client", a_claimed_session_never_expires_under_its_client),
     ("many_sessions_each_keep_their_own_page", many_sessions_each_keep_their_own_page),
     ("a_transparent_click_catcher_hides_nothing", a_transparent_click_catcher_hides_nothing),
     ("a_click_is_only_ok_when_the_click_arrives", a_click_is_only_ok_when_the_click_arrives),
