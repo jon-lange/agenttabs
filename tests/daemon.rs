@@ -787,3 +787,25 @@ fn a_command_refused_by_a_stopping_daemon_goes_to_the_next_one() {
     old.join().unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
 }
+
+#[test]
+fn a_large_step_on_a_stalled_browser_holds_nobody_back_and_costs_no_session() {
+    let (d, url) = (Daemon::start(), page("<p>here"));
+    let (mut a, mut b) = (d.client(), d.client());
+    assert_eq!(a.ask(sees("large", &url))["ok"], true);
+    assert_eq!(b.ask(sees("small", &url))["ok"], true);
+    let browser = b.ask(json!({"op": "status"}))["browser_pid"].clone();
+    let expects = |session: &str, text: &str| json!({"session": session, "deadline_ms": 600, "shot": "none", "steps": [{"expect": {"css": "p"}, "text": text}]});
+    assert!(signal("-STOP", &browser));
+    let start = Instant::now();
+    a.send(expects("large", &"x".repeat(20_000)));
+    while b.ask(json!({"op": "status"}))["active"] != 1 {}
+    b.send(expects("small", "here"));
+    let kinds = [b.reply(), a.reply()].map(|r| r["error"]["kind"].clone());
+    let took = start.elapsed();
+    signal("-CONT", &browser);
+    let after = [("small", b), ("large", a)].map(|(name, mut c)| c.ask(expects(name, "here"))["ok"].clone());
+    assert!(took < Duration::from_secs(6), "answered after {took:?}: {kinds:?}");
+    assert_eq!(kinds, ["deadline", "deadline"]);
+    assert_eq!(after, [true, true], "a session was lost");
+}

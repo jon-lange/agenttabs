@@ -16,6 +16,7 @@ use std::{
 
 const FRAME_LIMIT: u64 = 64 * 1024 * 1024;
 const RING: usize = 50;
+const MAX_UNWRITTEN: usize = 1024;
 pub const ISOLATED_WORLD: &str = "agenttabs";
 pub const BINDING: &str = "__atEvent";
 
@@ -205,16 +206,18 @@ fn apply(tab: &mut Tab, method: &str, p: &Value) -> Option<(&'static str, Value)
 pub struct Transport {
     counter: AtomicU64,
     routes: Mutex<Routes>,
-    writer: Mutex<UnixStream>,
+    pipe: UnixStream,
+    outbox: mpsc::SyncSender<Vec<u8>>,
     disconnected: Condvar,
 }
 
 impl Transport {
     pub fn spawn(mut cmd_with_child_pipe_ends: Command) -> std::result::Result<(Arc<Self>, Child), String> {
         let err = |e: std::io::Error| e.to_string();
-        let (writer, input) = UnixStream::pair().map_err(err)?;
+        let (pipe, input) = UnixStream::pair().map_err(err)?;
         let (output, reader) = UnixStream::pair().map_err(err)?;
-        writer.set_write_timeout(Some(Duration::from_secs(12))).map_err(err)?;
+        let (outbox, unwritten) = mpsc::sync_channel::<Vec<u8>>(MAX_UNWRITTEN);
+        let mut writer = pipe.try_clone().map_err(err)?;
         cmd_with_child_pipe_ends
             .fd_mappings(vec![
                 FdMapping { parent_fd: input.into(), child_fd: 3 },
@@ -226,9 +229,17 @@ impl Transport {
         let wire = Arc::new(Self {
             counter: AtomicU64::new(1),
             routes: Mutex::default(),
-            writer: Mutex::new(writer),
+            pipe,
+            outbox,
             disconnected: Condvar::new(),
         });
+        thread::Builder::new()
+            .name("cdp-writer".into())
+            .spawn(move || {
+                let _ = unwritten.iter().try_for_each(|data| writer.write_all(&data));
+                let _ = writer.shutdown(std::net::Shutdown::Both);
+            })
+            .map_err(err)?;
         let inbox = wire.clone();
         thread::Builder::new()
             .name("cdp-reader".into())
@@ -302,7 +313,7 @@ impl Transport {
         routes.closed = Some(reason);
         self.disconnected.notify_all();
         drop(routes);
-        let _ = crate::recover(&self.writer).shutdown(std::net::Shutdown::Both);
+        let _ = self.pipe.shutdown(std::net::Shutdown::Both);
     }
 
     pub fn wait_for_disconnect(&self, timeout: Duration) {
@@ -350,12 +361,10 @@ impl Transport {
             routes.pending.insert(id, tx);
         }
         let pending = Pending { wire: self, id, rx, method };
-        let mut pipe = self.writer.lock().map_err(|_| "interrupted browser write")?;
-        if let Err(e) = pipe.write_all(&data) {
-            let _ = pipe.shutdown(std::net::Shutdown::Both);
-            return Err(format!("{method}: {e}"));
+        if self.outbox.try_send(data).is_err() {
+            let _ = self.pipe.shutdown(std::net::Shutdown::Both);
+            return Err(format!("{method}: the browser stopped reading"));
         }
-        drop(pipe);
         Ok(pending)
     }
 
