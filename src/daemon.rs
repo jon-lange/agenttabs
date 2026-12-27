@@ -13,8 +13,9 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -116,6 +117,8 @@ pub fn serve(dir: &Path, idle_exit: Duration, idle_session: Duration) -> Result<
             let _ = UnixStream::connect(socket);
         })
     };
+    let (answering, all_answered) = mpsc::channel::<()>();
+    let mut open: Vec<Weak<UnixStream>> = Vec::new();
     for conn in listener.incoming() {
         let mut connected = crate::recover(&clients);
         if stop.load(Ordering::Relaxed) {
@@ -124,9 +127,13 @@ pub fn serve(dir: &Path, idle_exit: Duration, idle_session: Duration) -> Result<
         let Ok(conn) = conn else { continue };
         connected.0 += 1;
         drop(connected);
+        let (conn, answering) = (Arc::new(conn), answering.clone());
+        open.retain(|c| c.strong_count() > 0);
+        open.push(Arc::downgrade(&conn));
         let (engine, clients, stop, watch) = (engine.clone(), clients.clone(), stop.clone(), watch.thread().clone());
         thread::Builder::new().stack_size(256 * 1024).spawn(move || {
-            let _ = client(&engine, conn, &stop);
+            let _ = client(&engine, &conn, &stop);
+            drop(answering);
             let (connected, last_used) = &mut *crate::recover(&clients);
             (*connected, *last_used) = (*connected - 1, Instant::now());
             if stop.load(Ordering::Relaxed) {
@@ -136,6 +143,11 @@ pub fn serve(dir: &Path, idle_exit: Duration, idle_session: Duration) -> Result<
     }
     let _ = fs::remove_file(&socket);
     engine.shutdown();
+    drop(answering);
+    for conn in open.iter().filter_map(Weak::upgrade) {
+        let _ = conn.shutdown(std::net::Shutdown::Read);
+    }
+    let _ = all_answered.recv_timeout(Duration::from_secs(2));
     Ok(())
 }
 
@@ -156,9 +168,24 @@ fn send_background(out: &Mutex<UnixStream>, reply: &Value) {
     }
 }
 
-fn client(engine: &Arc<Engine>, conn: UnixStream, stop: &AtomicBool) -> Result<()> {
+fn client(engine: &Arc<Engine>, conn: &UnixStream, stop: &AtomicBool) -> Result<()> {
     let out = Arc::new(Mutex::new(conn.try_clone()?));
     out.lock()?.set_write_timeout(Some(Duration::from_secs(10)))?;
+    thread::scope(|answers| serve_client(answers, engine, conn, out.clone(), stop))?;
+    if stop.load(Ordering::Relaxed) {
+        let last = Error::new("stopping", "the daemon is stopping; nothing after its last answer was done");
+        send(&out, &json!({"ok": false, "error": last.to_json()}))?;
+    }
+    Ok(())
+}
+
+fn serve_client<'a>(
+    answers: &'a thread::Scope<'a, '_>,
+    engine: &Arc<Engine>,
+    conn: &UnixStream,
+    out: Arc<Mutex<UnixStream>>,
+    stop: &AtomicBool,
+) -> Result<()> {
     let mut input = BufReader::with_capacity(4096, conn);
     let running = Running::default();
     let mut owned = HashSet::new();
@@ -202,7 +229,7 @@ fn client(engine: &Arc<Engine>, conn: UnixStream, stop: &AtomicBool) -> Result<(
                     owned.insert(s.to_owned());
                 }
                 let (engine, out, running) = (engine.clone(), out.clone(), running.clone());
-                thread::Builder::new().stack_size(512 * 1024).spawn(move || {
+                thread::Builder::new().stack_size(512 * 1024).spawn_scoped(answers, move || {
                     let reply = engine.run(&req, &cancel);
                     crate::recover(&running).remove(&id);
                     send_background(&out, &reply);
@@ -218,7 +245,7 @@ fn client(engine: &Arc<Engine>, conn: UnixStream, stop: &AtomicBool) -> Result<(
                 let (engine, out) = (engine.clone(), out.clone());
                 let name = req["session"].as_str().unwrap_or("").to_owned();
                 owned.remove(&name);
-                thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+                thread::Builder::new().stack_size(256 * 1024).spawn_scoped(answers, move || {
                     let ok = engine.close(&name);
                     send_background(&out, &json!({"id": req["id"], "ok": ok}));
                 })?;
@@ -283,8 +310,10 @@ pub fn connect(dir: &Path) -> Result<UnixStream> {
 }
 
 pub fn ask(conn: &UnixStream, req: &Value) -> Result<Value> {
-    writeln!(&*conn, "{req}")?;
+    let _ = writeln!(&*conn, "{req}");
     let mut line = String::new();
     BufReader::new(conn).read_line(&mut line)?;
-    serde_json::from_str(&line).map_err(|_| Error::new("daemon", "the daemon closed the connection"))
+    serde_json::from_str(&line).map_err(|_| {
+        Error::new("daemon", "the daemon closed the connection without an answer, so what it did is unknown")
+    })
 }

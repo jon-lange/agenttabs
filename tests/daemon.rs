@@ -809,3 +809,24 @@ fn a_large_step_on_a_stalled_browser_holds_nobody_back_and_costs_no_session() {
     assert_eq!(kinds, ["deadline", "deadline"]);
     assert_eq!(after, [true, true], "a session was lost");
 }
+
+#[test]
+fn a_run_that_reaches_a_daemon_without_a_browser_as_it_stops_is_answered() {
+    let url = page("<p>here");
+    for round in 0..12 {
+        let mut d = Daemon::start();
+        let (mut a, mut b) = (d.client(), d.client());
+        assert_eq!(a.ask(json!({"op": "hello"}))["ok"], true);
+        assert_eq!(b.ask(json!({"op": "hello"}))["ok"], true);
+        b.send(json!({"op": "stop"}));
+        let _ = writeln!(a.0.get_mut(), "{}", once(1, &url, json!([{"read": {"css": "p"}}])));
+        let mut said = String::new();
+        let _ = a.0.read_line(&mut said);
+        d.0.wait().unwrap();
+        let reply: Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("round {round}: no answer, {said:?}"));
+        assert!(
+            ["stopping", "cancelled"].iter().any(|k| reply["error"]["kind"] == *k) || reply["ok"] == true,
+            "{reply}"
+        );
+    }
+}
