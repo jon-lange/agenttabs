@@ -154,6 +154,11 @@ impl Engine {
             browser.context_requests.fetch_add(1, Ordering::Relaxed);
             return Ok(browser.clone());
         }
+        if let Some(given_up) = b.take() {
+            let mut process = crate::recover(&given_up.child);
+            process.kill()?;
+            process.wait()?;
+        }
         let browser = Browser::launch(&self.opt)?;
         *b = Some(browser.clone());
         Ok(browser)
@@ -659,5 +664,21 @@ mod tests {
         assert_eq!(reply["error"]["kind"], "browser_crashed", "{reply}");
         assert_eq!(stall.engine.run(&asks("late", 9000), &AtomicBool::new(false))["error"]["kind"], "navigation");
         stall.settles_at((1, 1));
+    }
+    #[test]
+    fn a_browser_that_never_reads_again_is_replaced_once_its_queue_is_full() {
+        let stall = Stall::new();
+        let hung = stall.engine.browser().unwrap();
+        stall.signal("-STOP");
+        let refused = (0..5000).find_map(|_| hung.wire.post(None, "Browser.getVersion", json!({})).err());
+        assert!(refused.is_some_and(|e| e.contains("stopped reading")));
+        drop(hung);
+        let start = Instant::now();
+        let reply = stall.engine.run(&asks("next", 9000), &AtomicBool::new(false));
+        assert_eq!(reply["error"]["kind"], "navigation", "{reply}");
+        assert!(start.elapsed() < Duration::from_secs(6), "replaced after {:?}", start.elapsed());
+        assert_ne!(stall.engine.status()["browser_pid"].to_string(), stall.pid);
+        let gone = std::process::Command::new("kill").args(["-0", &stall.pid]).status().unwrap();
+        assert!(!gone.success(), "the hung browser is still there");
     }
 }

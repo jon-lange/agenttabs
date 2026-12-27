@@ -362,7 +362,7 @@ impl Transport {
         }
         let pending = Pending { wire: self, id, rx, method };
         if self.outbox.try_send(data).is_err() {
-            let _ = self.pipe.shutdown(std::net::Shutdown::Both);
+            self.disconnect("the browser stopped reading".into());
             return Err(format!("{method}: the browser stopped reading"));
         }
         Ok(pending)
