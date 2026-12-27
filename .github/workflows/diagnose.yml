@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 jobs:
-  alone:
+  two-frozen:
     runs-on: macos-15
     timeout-minutes: 10
     env:
@@ -20,57 +20,25 @@ jobs:
       - run: scripts/chromium.sh
       - run: cargo test --no-run
         timeout-minutes: 4
-      - name: alone-1
+      - name: round-1
         if: always()
         timeout-minutes: 3
-        run: diagnose/watch.sh alone-1 40 cargo test --test daemon a_command_that_meets_a_stopping_daemon
+        run: diagnose/watch.sh round-1 90 cargo test --test daemon -- a_command_that_meets_a_stopping_daemon a_command_that_meets_a_daemon_leaving
+      - name: round-2
+        if: always()
+        timeout-minutes: 3
+        run: diagnose/watch.sh round-2 90 cargo test --test daemon -- a_command_that_meets_a_stopping_daemon a_command_that_meets_a_daemon_leaving
+      - name: round-3
+        if: always()
+        timeout-minutes: 3
+        run: diagnose/watch.sh round-3 90 cargo test --test daemon -- a_command_that_meets_a_stopping_daemon a_command_that_meets_a_daemon_leaving
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         timeout-minutes: 1
         with:
-          name: alone-1
+          name: two-frozen
           path: target/diagnose
-      - name: alone-2
-        if: always()
-        timeout-minutes: 3
-        run: diagnose/watch.sh alone-2 40 cargo test --test daemon a_command_that_meets_a_daemon_leaving
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        timeout-minutes: 1
-        with:
-          name: alone-2
-          path: target/diagnose
-      - name: alone-3
-        if: always()
-        timeout-minutes: 3
-        run: diagnose/watch.sh alone-3 40 cargo test --test daemon a_command_right_after_a_stop
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        timeout-minutes: 1
-        with:
-          name: alone-3
-          path: target/diagnose
-      - name: alone-4
-        if: always()
-        timeout-minutes: 3
-        run: diagnose/watch.sh alone-4 40 cargo test --test daemon a_command_refused_by_a_stopping_daemon
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        timeout-minutes: 1
-        with:
-          name: alone-4
-          path: target/diagnose
-      - name: alone-5
-        if: always()
-        timeout-minutes: 3
-        run: diagnose/watch.sh alone-5 40 cargo test --test daemon a_command_starts_another_daemon
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        timeout-minutes: 1
-        with:
-          name: alone-5
-          path: target/diagnose
-  together:
+  none-frozen:
     runs-on: macos-15
     timeout-minutes: 10
     env:
@@ -83,23 +51,114 @@ jobs:
       - run: scripts/chromium.sh
       - run: cargo test --no-run
         timeout-minutes: 4
-      - name: group
+      - name: round-1
         if: always()
         timeout-minutes: 3
-        run: diagnose/watch.sh group 60 cargo test --test daemon a_command
+        run: diagnose/watch.sh round-1 90 cargo test --test daemon -- a_command_right_after_a_stop a_command_refused_by_a_stopping_daemon a_command_starts_another_daemon
+      - name: round-2
+        if: always()
+        timeout-minutes: 3
+        run: diagnose/watch.sh round-2 90 cargo test --test daemon -- a_command_right_after_a_stop a_command_refused_by_a_stopping_daemon a_command_starts_another_daemon
+      - name: round-3
+        if: always()
+        timeout-minutes: 3
+        run: diagnose/watch.sh round-3 90 cargo test --test daemon -- a_command_right_after_a_stop a_command_refused_by_a_stopping_daemon a_command_starts_another_daemon
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         timeout-minutes: 1
         with:
-          name: group
+          name: none-frozen
           path: target/diagnose
-      - name: all
+  one-frozen:
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      AGENTTABS_BROWSER: ${{ github.workspace }}/target/chrome-headless-shell-mac-arm64/chrome-headless-shell
+      RUST_TEST_THREADS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: scripts/chromium.sh
+      - run: cargo test --no-run
+        timeout-minutes: 4
+      - name: round-1
         if: always()
         timeout-minutes: 3
-        run: diagnose/watch.sh all 100 cargo test --test daemon 
+        run: diagnose/watch.sh round-1 90 cargo test --test daemon -- a_command_that_meets_a_daemon_leaving a_command_right_after_a_stop a_command_refused_by_a_stopping_daemon a_command_starts_another_daemon
+      - name: round-2
+        if: always()
+        timeout-minutes: 3
+        run: diagnose/watch.sh round-2 90 cargo test --test daemon -- a_command_that_meets_a_daemon_leaving a_command_right_after_a_stop a_command_refused_by_a_stopping_daemon a_command_starts_another_daemon
+      - name: round-3
+        if: always()
+        timeout-minutes: 3
+        run: diagnose/watch.sh round-3 90 cargo test --test daemon -- a_command_that_meets_a_daemon_leaving a_command_right_after_a_stop a_command_refused_by_a_stopping_daemon a_command_starts_another_daemon
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         timeout-minutes: 1
         with:
-          name: all
+          name: one-frozen
+          path: target/diagnose
+  one-at-a-time:
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      AGENTTABS_BROWSER: ${{ github.workspace }}/target/chrome-headless-shell-mac-arm64/chrome-headless-shell
+      RUST_TEST_THREADS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: scripts/chromium.sh
+      - run: cargo test --no-run
+        timeout-minutes: 4
+      - name: round-1
+        if: always()
+        timeout-minutes: 3
+        run: diagnose/watch.sh round-1 90 cargo test --test daemon -- a_command_that_meets_a_stopping_daemon a_command_that_meets_a_daemon_leaving a_command_right_after_a_stop a_command_refused_by_a_stopping_daemon a_command_starts_another_daemon
+      - name: round-2
+        if: always()
+        timeout-minutes: 3
+        run: diagnose/watch.sh round-2 90 cargo test --test daemon -- a_command_that_meets_a_stopping_daemon a_command_that_meets_a_daemon_leaving a_command_right_after_a_stop a_command_refused_by_a_stopping_daemon a_command_starts_another_daemon
+      - name: round-3
+        if: always()
+        timeout-minutes: 3
+        run: diagnose/watch.sh round-3 90 cargo test --test daemon -- a_command_that_meets_a_stopping_daemon a_command_that_meets_a_daemon_leaving a_command_right_after_a_stop a_command_refused_by_a_stopping_daemon a_command_starts_another_daemon
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        timeout-minutes: 1
+        with:
+          name: one-at-a-time
+          path: target/diagnose
+  everything-else:
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      AGENTTABS_BROWSER: ${{ github.workspace }}/target/chrome-headless-shell-mac-arm64/chrome-headless-shell
+      RUST_TEST_THREADS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: scripts/chromium.sh
+      - run: cargo test --no-run
+        timeout-minutes: 4
+      - name: round-1
+        if: always()
+        timeout-minutes: 3
+        run: diagnose/watch.sh round-1 90 cargo test --test daemon -- --skip that_meets_a
+      - name: round-2
+        if: always()
+        timeout-minutes: 3
+        run: diagnose/watch.sh round-2 90 cargo test --test daemon -- --skip that_meets_a
+      - name: round-3
+        if: always()
+        timeout-minutes: 3
+        run: diagnose/watch.sh round-3 90 cargo test --test daemon -- --skip that_meets_a
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        timeout-minutes: 1
+        with:
+          name: everything-else
           path: target/diagnose
