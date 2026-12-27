@@ -57,10 +57,11 @@ impl Run<'_> {
                 return Err(Error::new(if self.wire().closed() { "browser_crashed" } else { "page_crashed" }, d));
             }
             if Instant::now() >= end {
-                return Err(Error::new(
-                    "deadline",
-                    format!("the page did not answer {} in time; it may be busy", p.method),
-                ));
+                let silent = match self.tabs.page {
+                    Some(_) => format!("the page did not answer {} in time; it may be busy", p.method),
+                    None => format!("the browser did not answer {} in time; the url was not opened", p.method),
+                };
+                return Err(Error::new("deadline", silent));
             }
         }
     }

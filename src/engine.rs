@@ -596,6 +596,8 @@ mod tests {
                 let took = start.elapsed();
                 stall.signal("-CONT");
                 assert_eq!(reply["error"]["kind"], kind, "{reply}");
+                let blamed = reply["error"]["message"].as_str().unwrap();
+                assert!(cancelled || blamed.contains("the browser did not answer"), "{reply}");
                 assert!(took < Duration::from_millis(1600), "answered after {took:?}: {reply}");
                 stall.settles_at((1, 1));
             }
