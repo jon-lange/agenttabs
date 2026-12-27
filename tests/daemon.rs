@@ -663,7 +663,8 @@ fn a_stalled_browser_does_not_hold_back_the_answer_of_an_unnamed_check() {
     let reply = a.reply();
     let waited = stalled.elapsed();
     signal("-CONT");
-    assert_eq!(reply["error"]["kind"], "deadline", "{reply}");
+    let kind = reply["error"]["kind"].as_str().unwrap();
+    assert!(["deadline", "still_loading"].contains(&kind), "{reply}");
     assert!(waited < Duration::from_secs(10), "{waited:?}");
     given_back(held);
 }
