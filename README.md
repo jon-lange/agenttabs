@@ -1,65 +1,120 @@
 # AgentTabs
 
-**One browser. A hundred agents.**
+**Your coding agents share one browser. You keep the tests.**
 
-Coding agents change your UI all day and mostly check it by reading the DOM. The DOM can say "Saved" while the screen shows nothing. AgentTabs lets every agent look at what it built, in one shared browser.
+AgentTabs is a Rust CLI for testing web apps in parallel. Each agent gets a separate Chromium session for its preview, with its own cookies and storage.
 
-An agent opens its preview, acts, and checks the result in one call:
+In one command, an agent can fill a form, click **Save**, and check what appeared on screen. Add `--save` and CI can replay the test without an LLM.
+
+## Both pages passed the text check. Which would you ship?
+
+| Before the CSS change | After the CSS change |
+| --- | --- |
+| ![The team form shows a green confirmation that reads Saved Ada.](docs/images/agenttabs-saved.png) | ![The same form shows a thin green line where the confirmation should be.](docs/images/agenttabs-clipped.png) |
+| `expect` passes | `expect` fails with `clipped` |
+
+`read '#toast'` returned `Saved Ada` on both pages. On the right, CSS squeezed the message into six pixels. `expect` caught it and returned a screenshot with this error detail.
+
+```json
+{
+  "kind": "clipped",
+  "observed": "Saved Ada",
+  "by": "p#toast overflow:hidden 480x6"
+}
+```
+
+## Run the ten-client demo
+
+You’ll need an Apple silicon Mac, Rust 1.89+, and Chrome or Chromium.
 
 ```sh
-agenttabs run -s my-task --url http://localhost:5173 \
-  fill 'label=Name' Ada  click 'role=button[Save]'  expect '#toast' 'Saved Ada'
+git clone https://github.com/jon-lange/agenttabs.git
+cd agenttabs
+cargo run --release --locked --example swarm
 ```
 
-It gets back the text a person can actually read, and a picture of it. If a style change cuts the message off, the call fails and says why:
+Ten scripted clients each break and fix a separate copy of the [demo app](demo/app/index.html). Each saved test should **pass, fail, then pass again**. Find screenshots and `results.json` in `target/slice/`.
 
-```
-clipped: the text is in the DOM but only 6% of it is visible, cut by p#toast overflow:hidden 480x6
-```
+<details>
+<summary>Need Chromium on an Apple silicon Mac?</summary>
 
-Add `--save saved.test.json` and the same steps become a test that runs without a model. `agenttabs test tests/ --junit results.xml` runs a whole folder in parallel and writes a report for your CI. A test passes only if the text was really seen on screen. When one fails you get the picture, the picture from the day you saved it, and the difference.
-
-## Try it
-
-From the checkout on Apple silicon, use Rust 1.89 or newer. If you already have Chrome or a Playwright Chromium headless shell, skip the first two lines.
+From the repository root, install the headless browser used in CI.
 
 ```sh
-scripts/chromium.sh
+bash scripts/chromium.sh
 export AGENTTABS_BROWSER="$PWD/target/chrome-headless-shell-mac-arm64/chrome-headless-shell"
-cargo run --release --example swarm
+cargo run --release --locked --example swarm
 ```
 
-Ten separate programs each get their own copy of a small app. Each breaks the layout, catches it, sees it, fixes it, and proves the saved test fails again when the bug returns.
+</details>
 
-Look in `target/slice/` for the pictures. The demo also builds the CLI at `target/release/agenttabs`.
+## Save a test for your own app
 
-## For your agents
+Install the CLI from the repository root.
 
-- `agenttabs see -s NAME` shows what is on screen: address, controls with references, text.
-- Every agent picks its own session name. Sessions never share cookies, storage or pages, and every reply names the page it came from.
-- An idle page stays open, so a half-filled form or an unsaved draft is still there on the next call. After 30 minutes without a call the session is closed. The next call then does nothing and says so, until you open the address again.
-- Long-lived programs talk JSON lines through `agenttabs rpc`. Rust programs use the `agenttabs` crate.
+```sh
+cargo install --locked --path .
+```
 
-`agenttabs help` lists everything.
+Choose a unique session name for each agent. Here’s how to check the form above if it’s running on `localhost:5173`.
+
+```sh
+mkdir -p ui-tests
+agenttabs run -s team \
+  --url http://localhost:5173 \
+  --save ui-tests/team.test.json \
+  fill 'label=Name' Ada \
+  click 'role=button[Save]' \
+  expect '#toast' 'Saved Ada'
+```
+
+After a pass, review the saved JSON and PNG before committing them. The JSON includes form values.
+
+Replay it locally against the same URL.
+
+```sh
+agenttabs test ui-tests/team.test.json
+```
+
+In CI, set `PREVIEW_URL` to your running app and replay the folder in parallel.
+
+```sh
+agenttabs test ui-tests/ --url "$PREVIEW_URL" \
+  --jobs 4 --junit results.xml
+```
+
+A failure exits with code `1`. When both screenshots are available, `agenttabs-results/` holds the saved image, current image, and diff.
+
+## Paste this into `AGENTS.md`
+
+> For UI changes, use `agenttabs` on this worktree’s preview. Pick a unique session name. Reproduce the user’s steps and check the outcome with `expect`. Only claim visual confirmation when that step returns `"checked": "visual"`. Show the screenshot. For a bug fix, use `--save` and replay the test.
+
+If your preview exposes `<meta name="build" content="abc123">`, use `--build abc123` with `run` or `test` to wait for that build before acting.
+
+Inspect the page with `agenttabs see -s team --shot view`. Release the session with `agenttabs close -s team`. See `agenttabs help` for all commands.
 
 ## How does it compare with Playwright?
 
-Apple M5 Max, macOS 26.7.3, Chromium 159.0.8154.6, AgentTabs 0.2.0 and Playwright 1.62.1, five trials per workload.
-
-Both tools shared one browser across clients. Each check saved a name and verified the confirmation. The table shows the median of each trial’s median check time.
+Each tool ran ten clients in one Chromium browser. Each client saved a name and captured the confirmation. The benchmark independently checked the text, screenshot pixels, and form submission.
 
 | Workload | AgentTabs | Pooled Playwright |
 | --- | ---: | ---: |
-| 10 clients, page already open | 49.9 ms | 99.9 ms |
-| 10 clients, fresh page | 107.9 ms | 175.2 ms |
-| 100 agents pausing between checks | 57.3 ms | 102.8 ms |
+| [Open page](results/mac/race-20261226-223650-11984.json) · median check time | **49.9 ms** | 99.9 ms |
+| [Fresh page](results/mac/race-20261226-223733-15199.json) · median check time | **107.9 ms** | 175.2 ms |
+| Open page · peak memory | **383 MiB** | 654 MiB |
 
-The 10-client runs exclude each client’s first check. With 100 agents, AgentTabs also used 14% less CPU per check and 16% less memory on average. Build times varied too much to tell which tool slowed builds less. See [ledger entries 16 and 26](LEDGER.jsonl).
+These [recorded results](LEDGER.jsonl) cover five interleaved trials per tool on an Apple M5 Max with macOS 26.7.3, Chromium 159, AgentTabs 0.2.0 and Playwright 1.62.1. Times are medians of trial medians excluding each client’s first check. Memory is the median peak for the driver and browser combined.
 
-Playwright also tests Firefox and WebKit. AgentTabs only drives Chromium.
+## Current limits
 
-## Status
+AgentTabs is in early development and drives Chromium only. Use it with trusted local clients. Anyone with access to the daemon can control any session. See [Security](SECURITY.md).
 
-Early. Tested on macOS with Chromium 159. What was tried, what it gained and what failed is in [LEDGER.jsonl](LEDGER.jsonl).
+An idle page stays open for 30 minutes, with its unsaved state. After that, or after a crash, calls do nothing and say why until you open the address again. Start each saved test from a reproducible state.
 
-[Security and private reporting](SECURITY.md) · [Apache-2.0](LICENSE)
+## Where we're headed
+
+Our [goal](docs/MISSION.md) is 100 coding agents testing their changes while your laptop stays responsive.
+
+Found a page that passed despite a visible bug? [Share a minimal example](https://github.com/jon-lange/agenttabs/issues/new).
+
+[Apache 2.0](LICENSE)
