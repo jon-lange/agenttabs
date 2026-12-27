@@ -619,6 +619,22 @@ mod tests {
     }
 
     #[test]
+    fn leaving_a_stalled_browser_takes_no_longer_with_more_sessions() {
+        let stall = Stall::new();
+        for session in ["a", "b", "c", "d", "e"] {
+            stall.engine.run(&asks(session, 9000), &AtomicBool::new(false));
+        }
+        stall.signal("-STOP");
+        let start = Instant::now();
+        assert!(stall.engine.close("a"));
+        let closed = start.elapsed();
+        stall.engine.shutdown();
+        let left = start.elapsed();
+        assert!(closed < Duration::from_millis(500), "closed after {closed:?}");
+        assert!(left < Duration::from_millis(4500), "left after {left:?}");
+    }
+
+    #[test]
     fn a_context_whose_answer_arrived_unread_is_disposed_of() {
         let stall = Stall::new();
         let browser = stall.engine.browser().unwrap();

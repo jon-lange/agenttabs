@@ -118,9 +118,7 @@ impl Drop for Tabs {
             self.browser.wire.untrack(&p.session);
         }
         let Some(context) = self.context.take() else { return };
-        let context = json!({"browserContextId": context});
-        let disposing = self.browser.wire.post(None, "Target.disposeBrowserContext", context);
-        let _ = disposing.map(|p| p.wait(Duration::from_secs(1)));
+        self.browser.wire.undo(&json!({"browserContextId": context}));
     }
 }
 
