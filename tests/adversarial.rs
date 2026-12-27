@@ -5,6 +5,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     os::unix::net::UnixStream,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
@@ -1032,28 +1033,35 @@ fn engine(dir: &Path) -> Engine {
 }
 
 #[test]
+fn a_first_call_cut_short_while_the_browser_starts_does_not_poison_the_session() {
+    let dir = scratch();
+    let ctx = Ctx { engine: engine(dir.path()), site: Site::start() };
+    a_first_call_cut_short_does_not_poison_the_session(&ctx);
+    ctx.engine.shutdown();
+}
+
+#[test]
 fn adversarial() {
     let dir = scratch();
     let ctx = Ctx { engine: engine(dir.path()), site: Site::start() };
     let only = std::env::var("ADVERSARIAL").unwrap_or_default();
-    let failed: Vec<_> = thread::scope(|s| {
-        let running: Vec<_> = CASES
-            .iter()
-            .filter(|(name, _)| name.contains(&only))
-            .map(|(name, case)| {
-                let ctx = &ctx;
-                (
-                    name,
-                    s.spawn(move || {
-                        let start = Instant::now();
-                        case(ctx);
-                        eprintln!("{name}: {:?}", start.elapsed());
-                    }),
-                )
-            })
-            .collect();
-        running.into_iter().filter_map(|(name, t)| t.join().is_err().then_some(*name)).collect()
+    let next = Mutex::new(CASES.iter().filter(|(name, _)| name.contains(&only)));
+    let failed = Mutex::new(Vec::new());
+    thread::scope(|s| {
+        for _ in 0..thread::available_parallelism().unwrap().get() {
+            s.spawn(|| {
+                loop {
+                    let Some((name, case)) = next.lock().unwrap().next() else { break };
+                    let start = Instant::now();
+                    if catch_unwind(AssertUnwindSafe(|| case(&ctx))).is_err() {
+                        failed.lock().unwrap().push(*name);
+                    }
+                    eprintln!("{name}: {:?}", start.elapsed());
+                }
+            });
+        }
     });
+    let failed = failed.into_inner().unwrap();
     ctx.engine.shutdown();
     assert!(failed.is_empty(), "failed cases: {failed:?}");
 }

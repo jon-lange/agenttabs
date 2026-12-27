@@ -102,7 +102,7 @@ impl Run<'_> {
 
     pub(super) fn goto(&mut self, url: &str) -> Result<()> {
         if self.tabs.page.is_none() {
-            self.open_tab()?;
+            self.open_tab().inspect_err(|_| self.tabs.discard_page())?;
         }
         let page = self.page()?;
         page.state.lock().inflight.clear();
