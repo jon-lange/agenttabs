@@ -13,7 +13,10 @@ use std::{
 };
 
 pub const BUG: &str = "\n#toast { height: 6px; padding-block: 0; overflow: hidden; }\n";
-pub const BIN: &str = "target/release/agenttabs";
+pub fn binary_built_beside_this_example() -> String {
+    let example = std::env::current_exe().unwrap();
+    example.parent().unwrap().with_file_name("agenttabs").to_str().unwrap().into()
+}
 pub const APP: &str = "demo/app";
 pub fn ms(n: u64) -> Duration {
     Duration::from_millis(n)

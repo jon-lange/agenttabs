@@ -91,7 +91,7 @@ fn trial(copy: &Path, mode: &str, seed: u64, a: &Value) -> Value {
     let window = num(&a["window"]);
     let quiet = num(&a["quiet"]);
     let before = foreground(copy, quiet);
-    let daemon = mode.starts_with("agenttabs").then(|| Daemon::start(BIN, None));
+    let daemon = mode.starts_with("agenttabs").then(|| Daemon::start(&binary_built_beside_this_example(), None));
     let temp = tempfile::tempdir_in("/tmp").unwrap();
     let dir = daemon.as_ref().map_or(temp.path(), |d| d.dir.path());
     let mut roots: Vec<_> = daemon.iter().map(|d| d.child.id()).collect();

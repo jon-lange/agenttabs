@@ -85,7 +85,8 @@ impl Rng {
 }
 fn args(defaults: Value) -> Value {
     let options = crate::common::args(2, defaults);
-    if options["binary"].as_str().unwrap_or(BIN) == BIN && !Path::new(BIN).is_file() {
+    let built = binary_built_beside_this_example();
+    if options["binary"].as_str().unwrap_or(&built) == built && !Path::new(&built).is_file() {
         build_cli()
     }
     options

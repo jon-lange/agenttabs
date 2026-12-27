@@ -25,7 +25,7 @@ fn client(spec: &Value) {
     let mut log = vec![];
     let mut tool = |args: &[&str], steps: &[&str], want: &str| {
         let start = Instant::now();
-        let out = Command::new(BIN).args(args).args(steps).output().unwrap();
+        let out = Command::new(binary_built_beside_this_example()).args(args).args(steps).output().unwrap();
         let reply: Value =
             serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
         let got = if out.status.success() { "ok" } else { reply["error"]["kind"].as_str().unwrap() };
@@ -73,7 +73,7 @@ pub fn main() {
     let keep = Path::new(a["keep"].as_str().unwrap());
     fs::create_dir_all(keep).unwrap();
     let mut rng = Rng::new(a["seed"].as_u64().unwrap());
-    let daemon = Daemon::start(BIN, None);
+    let daemon = Daemon::start(&binary_built_beside_this_example(), None);
     let home = daemon.dir.path();
     let jobs: Vec<_> = (0..count)
         .map(|i| {
@@ -118,7 +118,7 @@ pub fn main() {
     server.freeze();
     let tree = Path::new(spec["tree"].as_str().unwrap());
     fs::write(tree.join("app.css"), "body { color: red }").unwrap();
-    let stale = Command::new(BIN)
+    let stale = Command::new(binary_built_beside_this_example())
         .env("AGENTTABS_DIR", home)
         .args(["run", "-s", "stale", "--url", &server.url, "--build", &build_id(tree)])
         .args(["--deadline", "1500", "read", "h1"])

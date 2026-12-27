@@ -473,7 +473,8 @@ impl Run {
 }
 
 pub fn run() {
-    let a = args(json!({"clients":10,"live":0,"count":0,"seconds":0,"seed":1,"binary":BIN}));
+    let a =
+        args(json!({"clients":10,"live":0,"count":0,"seconds":0,"seed":1,"binary":binary_built_beside_this_example()}));
     let clients = count(&a["clients"]);
     let seconds = num(&a["seconds"]);
     let total = a["count"].as_u64().unwrap() as usize;

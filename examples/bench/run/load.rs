@@ -72,7 +72,7 @@ fn trial(a: &Value, mode: &str, seed: u64) -> Value {
         "p50_ms":rows[n/2].0.round_ties_even(),"last_ms":rows[n-1].0.round_ties_even(),"cpu_ms_per_check":round((after.cpu-idle.cpu)*1000./n as f64,10.),"draft":draft,"bad":bad.get(..1).unwrap_or_default()})
 }
 pub fn burst() {
-    let a = args(json!({"clients":10,"trials":5,"seed":1,"binary":BIN}));
+    let a = args(json!({"clients":10,"trials":5,"seed":1,"binary":binary_built_beside_this_example()}));
     let seed = a["seed"].as_u64().unwrap();
     let mut rng = Rng::new(seed);
     let mut failed = false;
@@ -80,13 +80,18 @@ pub fn burst() {
         for mode in rng.order(vec!["live", "parked"]) {
             let row = trial(&a, mode, seed * 1000 + i as u64);
             println!("{row}");
-            failed |= row["verified"] != a["clients"] || !row["draft"]["wrong"].is_null();
+            if row["verified"] != a["clients"] || !row["draft"]["wrong"].is_null() {
+                eprintln!("{row}");
+                failed = true;
+            }
         }
     }
     assert!(!failed, "burst verification failed");
 }
 pub fn thinking() {
-    let a = args(json!({"agents":100,"think":15,"seconds":40,"park":"3","binary":BIN,"seed":1}));
+    let a = args(
+        json!({"agents":100,"think":15,"seconds":40,"park":"3","binary":binary_built_beside_this_example(),"seed":1}),
+    );
     let daemon = Daemon::start(a["binary"].as_str().unwrap(), a["park"].as_str());
     let dir = daemon.dir.path();
     let seconds = num(&a["seconds"]);
