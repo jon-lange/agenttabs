@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use agenttabs::{Error, Result, daemon, page_is_named_or_given, suite};
+use agenttabs::{Error, Result, daemon, runs_without_an_open_page, suite};
 use serde_json::{Value, json};
 use std::{env, io, path::Path, process::ExitCode, thread, time::Duration};
 
@@ -11,7 +11,7 @@ agenttabs run [-s SESSION] [options] STEP...   open, act and verify in one call
   --build ID         require <meta name=build content=ID> on screen before acting
   --deadline MS      for the whole call, queue included (default 10000)
   --shot region|view|failure|none   evidence for each expect (default region)
-  --view             also return controls, text and references
+  --view             also return controls and text, and with -s references
   --save FILE        keep the passing steps as a test
  steps:  fill LOCATOR TEXT | click LOCATOR | press KEY | read LOCATOR
          expect LOCATOR [TEXT] | contains LOCATOR TEXT | gone LOCATOR
@@ -104,7 +104,7 @@ fn main_inner() -> Result<bool> {
         "daemon" => daemon::serve(&dir, Duration::from_secs(300), Duration::from_secs(1800)).map(|()| true),
         "run" | "see" => {
             let (mut req, save) = request(rest)?;
-            page_is_named_or_given(&req)?;
+            runs_without_an_open_page(&req)?;
             if cmd == "see" {
                 req["view"] = json!(true);
             }

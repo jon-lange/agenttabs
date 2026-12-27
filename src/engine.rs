@@ -17,23 +17,49 @@ use serde_json::{Value, json};
 pub use state::Engine;
 use state::{Deadline, Gate, Picture, Run, Session, Tabs, cancelled, field, ms, surplus};
 use std::{
+    collections::VecDeque,
     fs,
     path::Path,
     sync::{
         Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const STEPS: [&str; 5] = ["fill", "click", "press", "expect", "read"];
 const CONTEXTS_BEFORE_IDLE_RETIREMENT: u64 = 1024;
 
-pub fn page_is_named_or_given(req: &Value) -> Result<()> {
-    if req.get("session").is_some() || req.get("url").is_some() {
+const NO_SESSION_CAN_HAVE_THIS_PREFIX: &str = "once.";
+
+pub fn runs_without_an_open_page(req: &Value) -> Result<()> {
+    let usage = |m| Err(Error::new("usage", m));
+    if req.get("session").is_some() {
         return Ok(());
     }
-    Err(Error::new("usage", "pass --url URL for a one-off check, or -s SESSION to go on with an open page"))
+    let mut steps = req["steps"].as_array().into_iter().flatten();
+    if steps.any(|s| STEPS.iter().any(|kind| s[*kind].get("ref").is_some())) {
+        return usage("a reference works only in the session that returned it; pass -s SESSION without --url");
+    }
+    if req.get("url").is_none() {
+        return usage("pass --url URL for a one-off check, or -s SESSION to go on with an open page");
+    }
+    Ok(())
+}
+
+fn keep_unnamed_pictures(shots: &Path) -> VecDeque<Picture> {
+    let inside = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path());
+    let mut kept = Vec::new();
+    for folder in inside(shots) {
+        if folder.file_name().is_some_and(|n| n.to_string_lossy().starts_with(NO_SESSION_CAN_HAVE_THIS_PREFIX)) {
+            let _ = fs::remove_dir(&folder);
+            kept.extend(inside(&folder).map(Picture::found));
+        } else {
+            let _ = fs::remove_dir_all(folder);
+        }
+    }
+    kept.sort_by_key(|p| p.answered);
+    kept.into()
 }
 
 fn validate(req: &Value) -> Result<()> {
@@ -101,19 +127,21 @@ fn what_was_lost(kind: &str) -> &'static str {
 
 impl Engine {
     pub fn new(opt: Options) -> Self {
-        for abandoned in ["profiles", "shots"] {
-            let _ = fs::remove_dir_all(opt.dir.join(abandoned));
-        }
-        Self {
+        let _ = fs::remove_dir_all(opt.dir.join("profiles"));
+        let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        let engine = Self {
+            answered: Mutex::new(keep_unnamed_pictures(&opt.dir.join("shots"))),
+            unnamed_folder: format!("{NO_SESSION_CAN_HAVE_THIS_PREFIX}{started}"),
             opt,
             browser: Mutex::default(),
             sessions: Mutex::default(),
             expired: Mutex::default(),
             unnamed: Mutex::default(),
-            answered: Mutex::default(),
             gate: Gate::default(),
             tokens: AtomicU64::new(1),
-        }
+        };
+        engine.sweep(Duration::MAX);
+        engine
     }
 
     fn browser(&self) -> Result<Arc<Browser>> {
@@ -209,8 +237,12 @@ impl Engine {
         for control in reply.pointer_mut("/view/controls").and_then(Value::as_array_mut).into_iter().flatten() {
             control.as_object_mut().map(|c| c.remove("ref"));
         }
-        result
-            .map_err(|e| e.with("look_again", json!("the page is gone; repeat the call with -s NAME to keep it open")))
+        if reply["timing"].get("open_ms").is_none() {
+            return result;
+        }
+        let advice =
+            "the page is gone; to look, open the url with see -s NAME. Doing the steps again repeats their effects";
+        result.map_err(|e| e.with("look_again", json!(advice)))
     }
 
     pub fn claim(&self, name: &str) -> bool {
@@ -286,7 +318,7 @@ impl Engine {
 
     fn admit(&self, req: &Value, cancel: &AtomicBool, start: Instant, reply: &mut Value) -> Result<()> {
         validate(req)?;
-        page_is_named_or_given(req)?;
+        runs_without_an_open_page(req)?;
         let valid = |n: &&str| {
             (1..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
         };
@@ -306,8 +338,7 @@ impl Engine {
         if slot.closing.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
-        let folder = format!("once-{}", std::process::id());
-        let result = self.enter(req, &slot, &mut guard, name.unwrap_or(&folder), deadline, reply);
+        let result = self.enter(req, &slot, &mut guard, name.unwrap_or(&self.unnamed_folder), deadline, reply);
         *crate::recover(&slot.used) = Some(Instant::now());
         if name.is_none() { self.give_back(&slot, guard, reply, result) } else { result }
     }
@@ -394,7 +425,6 @@ impl Engine {
 mod tests {
     use super::state::{JUST_ANSWERED, MAX_PICTURE_BYTES, MAX_PICTURES};
     use super::*;
-    use std::collections::VecDeque;
 
     #[test]
     fn a_worn_browser_retires_only_after_the_last_session_leaves() {
@@ -429,6 +459,32 @@ mod tests {
         let mut big: VecDeque<_> = ["a", "b", "c"].map(|n| picture(n.into(), MAX_PICTURE_BYTES / 2)).into();
         assert_eq!(surplus(&mut big, later), [Path::new("a")]);
         assert_eq!(big.len(), 2);
+    }
+
+    #[test]
+    fn a_new_engine_counts_the_pictures_it_finds_and_clears_named_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let shots = dir.path().join("shots");
+        let picture = |folder: &str, age| {
+            crate::private::create_dir_all(&shots.join(folder)).unwrap();
+            let file = fs::File::create(shots.join(folder).join("1.png")).unwrap();
+            file.set_len(MAX_PICTURE_BYTES / 2).unwrap();
+            file.set_modified(std::time::SystemTime::now() - age).unwrap();
+        };
+        let start = || drop(Engine::new(Options { browser: "unused".into(), dir: dir.path().into(), active: 1 }));
+        let left = || {
+            let mut names: Vec<_> = fs::read_dir(&shots).unwrap().map(|f| f.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        for (folder, age) in [("once.1-1", 0), ("once.1-3", 9), ("once.1-5", 5), ("once-1-7", 0)] {
+            picture(folder, Duration::from_secs(age));
+        }
+        start();
+        assert_eq!(left(), ["once.1-1", "once.1-3", "once.1-5"]);
+        picture("once.1-3", 2 * JUST_ANSWERED);
+        start();
+        assert_eq!(left(), ["once.1-1", "once.1-5"]);
     }
 
     #[test]

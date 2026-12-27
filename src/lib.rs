@@ -6,7 +6,7 @@ pub mod suite;
 mod transport;
 mod visual;
 
-pub use engine::{Engine, Options, page_is_named_or_given};
+pub use engine::{Engine, Options, runs_without_an_open_page};
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone)]

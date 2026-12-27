@@ -14,7 +14,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -93,20 +93,20 @@ pub fn serve(dir: &Path, idle_exit: Duration, idle_session: Duration) -> Result<
         std::io::stdout().write_all(b"R")?;
         std::io::stdout().flush()?;
     }
-    let (clients, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+    let (clients, stop) = (Arc::new(Mutex::new((0usize, Instant::now()))), Arc::new(AtomicBool::new(false)));
     let watch = {
         let (engine, clients, stop, socket) = (engine.clone(), clients.clone(), stop.clone(), socket.clone());
         thread::spawn(move || {
-            let mut quiet = Instant::now();
             while !stop.load(Ordering::Relaxed) {
                 thread::park_timeout(check_every.clamp(Duration::from_millis(500), Duration::from_secs(5)));
                 if let Some(idle) = release_after {
                     engine.park(idle);
                 }
                 engine.sweep(idle_session);
-                if clients.load(Ordering::Relaxed) > 0 || engine.session_count() > 0 {
-                    quiet = Instant::now();
-                } else if quiet.elapsed() > idle_exit {
+                let (connected, last_used) = &mut *crate::recover(&clients);
+                if *connected > 0 || engine.session_count() > 0 {
+                    *last_used = Instant::now();
+                } else if last_used.elapsed() > idle_exit {
                     stop.store(true, Ordering::Relaxed);
                 }
             }
@@ -119,10 +119,11 @@ pub fn serve(dir: &Path, idle_exit: Duration, idle_session: Duration) -> Result<
         }
         let Ok(conn) = conn else { continue };
         let (engine, clients, stop, watch) = (engine.clone(), clients.clone(), stop.clone(), watch.thread().clone());
-        clients.fetch_add(1, Ordering::Relaxed);
+        crate::recover(&clients).0 += 1;
         thread::Builder::new().stack_size(256 * 1024).spawn(move || {
             let _ = client(&engine, conn, &stop);
-            clients.fetch_sub(1, Ordering::Relaxed);
+            let (connected, last_used) = &mut *crate::recover(&clients);
+            (*connected, *last_used) = (*connected - 1, Instant::now());
             if stop.load(Ordering::Relaxed) {
                 watch.unpark();
             }

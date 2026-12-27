@@ -89,7 +89,7 @@ A failure exits with code `1`. When both screenshots are available, `agenttabs-r
 
 ## Paste this into `AGENTS.md`
 
-> For UI changes, use `agenttabs` on this worktree’s preview. Pass `--url` each time. Name a session (`-s`, unique to you) only to go on with a page across commands, and close it afterwards. Reproduce the user’s steps and check the outcome with `expect`. Only claim visual confirmation when that step returns `"checked": "visual"`. Show the screenshot. For a bug fix, use `--save` and replay the test.
+> For UI changes, use `agenttabs` on this worktree’s preview. Pass `--url` for a one-off check. To go on with a page across commands, name a session (`-s`, unique to you), pass `--url` only in the first command, and close it afterwards. Reproduce the user’s steps and check the outcome with `expect`. Only claim visual confirmation when that step returns `"checked": "visual"`. Show the screenshot. For a bug fix, use `--save` and replay the test.
 
 If your preview exposes `<meta name="build" content="abc123">`, use `--build abc123` with `run` or `test` to wait for that build before acting.
 

@@ -3,12 +3,13 @@ use crate::{Error, Result, transport::TabState};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    fs,
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 pub(super) const CANCELLATION_INTERVAL: Duration = Duration::from_millis(100);
 pub(super) const MAX_PICTURES: usize = 1000;
@@ -23,7 +24,14 @@ pub(super) struct Picture {
 
 impl Picture {
     pub(super) fn answered_now(path: PathBuf) -> Self {
-        Self { bytes: path.metadata().map_or(0, |m| m.len()), path, answered: Instant::now() }
+        let _ = fs::File::open(&path).and_then(|f| f.set_modified(SystemTime::now()));
+        Self::found(path)
+    }
+
+    pub(super) fn found(path: PathBuf) -> Self {
+        let (now, file) = (Instant::now(), path.metadata().ok());
+        let age = file.as_ref().and_then(|f| f.modified().ok()?.elapsed().ok()).unwrap_or_default();
+        Self { bytes: file.map_or(0, |f| f.len()), path, answered: now.checked_sub(age).unwrap_or(now) }
     }
 }
 
@@ -109,7 +117,9 @@ impl Drop for Tabs {
         if let Some(p) = &self.page {
             self.browser.wire.untrack(&p.session);
         }
-        let _ = self.browser.wire.call(None, "Target.disposeBrowserContext", json!({"browserContextId": self.context}));
+        let context = json!({"browserContextId": self.context});
+        let disposing = self.browser.wire.post(None, "Target.disposeBrowserContext", context);
+        let _ = disposing.map(|p| p.wait(Duration::from_secs(1)));
     }
 }
 
@@ -139,6 +149,7 @@ pub struct Engine {
     pub(super) sessions: Mutex<HashMap<String, Arc<Session>>>,
     pub(super) expired: Mutex<HashSet<String>>,
     pub(super) unnamed: Mutex<Vec<Weak<Session>>>,
+    pub(super) unnamed_folder: String,
     pub(super) answered: Mutex<VecDeque<Picture>>,
     pub(super) gate: Gate,
     pub(super) tokens: AtomicU64,

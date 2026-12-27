@@ -12,26 +12,34 @@ struct Daemon(Child, tempfile::TempDir);
 impl Daemon {
     fn start() -> Self {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_agenttabs"))
-            .arg("daemon")
-            .env("AGENTTABS_ACTIVE", "2")
-            .env("AGENTTABS_DIR", dir.path())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        Self(child, dir)
+        Self(launch(dir.path()), dir)
     }
     fn client(&self) -> Client {
-        let end = Instant::now() + Duration::from_secs(10);
-        loop {
-            match UnixStream::connect(self.1.path().join("run.sock")) {
-                Ok(s) => return Client(BufReader::new(s)),
-                Err(e) if Instant::now() > end => panic!("{e}"),
-                Err(_) => std::thread::yield_now(),
-            }
+        connected(self.1.path())
+    }
+}
+
+fn launch(dir: &Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_agenttabs"))
+        .arg("daemon")
+        .env("AGENTTABS_ACTIVE", "2")
+        .env("AGENTTABS_DIR", dir)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn connected(dir: &Path) -> Client {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        match UnixStream::connect(dir.join("run.sock")) {
+            Ok(s) => return Client(BufReader::new(s)),
+            Err(e) if Instant::now() > end => panic!("{e}"),
+            Err(_) => std::thread::yield_now(),
         }
     }
 }
+
 impl Drop for Daemon {
     fn drop(&mut self) {
         if self.0.try_wait().unwrap().is_none() {
@@ -486,7 +494,8 @@ fn a_check_without_a_session_gives_its_page_back_on_every_way_out() {
     let failed = a.ask(soon(once(1, &url, json!([{"expect": {"css": "p"}, "text": "gone"}]))));
     given_back(opened(&signals));
     assert_eq!(failed["error"]["kind"], "text_mismatch", "{failed}");
-    assert!(failed["error"]["look_again"].as_str().unwrap().contains("-s NAME"), "{failed}");
+    let advice = failed["error"]["look_again"].as_str().unwrap();
+    assert!(advice.contains("see -s NAME") && !advice.contains("repeat the call"), "{failed}");
     let shot = failed["error"]["shot"].as_str().or(failed["shot"].as_str());
     assert!(shot.is_some_and(|s| Path::new(s).is_file()), "{failed}");
 
@@ -545,6 +554,9 @@ fn a_check_without_a_session_and_url_opens_nothing_and_says_what_to_pass() {
     }
     let mut a = d.client();
     assert_eq!(a.ask(json!({"steps": never()}))["error"]["kind"], "usage");
+    let by_reference = a.ask(once(1, "http://127.0.0.1:1/", json!([{"click": {"ref": "abcde-1"}}])));
+    assert_eq!(by_reference["error"]["kind"], "usage", "{by_reference}");
+    assert!(by_reference["error"]["message"].as_str().unwrap().contains("-s SESSION without --url"), "{by_reference}");
     for session in [json!(null), json!(""), json!(7), json!("once 1")] {
         let reply = a.ask(json!({"session": session, "url": "http://127.0.0.1:1/"}));
         assert_eq!(reply["error"]["kind"], "bad_request", "{reply}");
@@ -587,4 +599,71 @@ fn a_view_without_a_session_hands_out_no_references() {
     assert_eq!(failed["view"]["controls"], json!([{"role": "button", "name": "Save"}]), "{failed}");
     request["session"] = json!("app");
     assert!(a.ask(request)["view"]["controls"][0]["ref"].is_string());
+    let help = String::from_utf8(d.cli(&["help"]).output().unwrap().stdout).unwrap();
+    assert!(help.contains("controls and text, and with -s references"), "{help}");
+}
+
+#[test]
+fn a_page_that_never_opened_has_nothing_to_look_at_again() {
+    let d = Daemon::start();
+    let refused = d.client().ask(once(1, "http://127.0.0.1:1/", never()));
+    assert_eq!(refused["error"]["kind"], "navigation", "{refused}");
+    assert!(refused["error"].get("look_again").is_none(), "{refused}");
+}
+
+#[test]
+fn a_restarted_daemon_keeps_the_pictures_already_answered() {
+    let first = Daemon::start();
+    let url = page("<p>here");
+    let mut a = first.client();
+    let shot = |r: Value| std::path::PathBuf::from(r["steps"][0]["shot"].as_str().unwrap());
+    let unnamed = shot(a.ask(once(1, &url, json!([{"expect": {"css": "p"}}]))));
+    assert_eq!(a.ask(json!({"op": "stop"}))["ok"], true);
+    let mut d = first;
+    d.0.wait().unwrap();
+    let before = std::fs::read(&unnamed).unwrap();
+    d.0 = launch(d.1.path());
+    let next = shot(d.client().ask(once(1, &url, json!([{"expect": {"css": "p"}}]))));
+    assert_ne!(next, unnamed);
+    assert_eq!(std::fs::read(&unnamed).unwrap(), before);
+}
+
+#[test]
+fn a_daemon_waits_its_whole_idle_time_after_the_last_check() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let idle = Duration::from_secs(4);
+    let (tx, stopped) = std::sync::mpsc::channel();
+    let home = dir.path().to_owned();
+    let daemon = std::thread::spawn(move || {
+        agenttabs::daemon::serve(&home, idle, idle).unwrap();
+        tx.send(()).unwrap();
+    });
+    let mut a = connected(dir.path());
+    let mut check = once(1, &page("<p>here"), never());
+    check["deadline_ms"] = json!(2000);
+    assert_eq!(a.ask(check)["ok"], false);
+    let answered = Instant::now();
+    drop(a);
+    assert!(stopped.recv_timeout(idle - answered.elapsed()).is_err(), "stopped {:?} after a check", answered.elapsed());
+    connected(dir.path()).ask(json!({"op": "stop"}));
+    daemon.join().unwrap();
+}
+
+#[test]
+fn a_stalled_browser_does_not_hold_back_the_answer_of_an_unnamed_check() {
+    let d = Daemon::start();
+    let (url, signals) = signaling_page(HOLDS_A_REQUEST);
+    let mut a = d.client();
+    a.send(soon(once(1, &url, never())));
+    let held = opened(&signals);
+    let pid = d.client().ask(json!({"op": "status"}))["browser_pid"].to_string();
+    let signal = |name: &str| assert!(Command::new("kill").args([name, &pid]).status().unwrap().success());
+    signal("-STOP");
+    let stalled = Instant::now();
+    let reply = a.reply();
+    let waited = stalled.elapsed();
+    signal("-CONT");
+    assert_eq!(reply["error"]["kind"], "deadline", "{reply}");
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
+    given_back(held);
 }
