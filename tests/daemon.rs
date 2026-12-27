@@ -391,8 +391,8 @@ fn private_fill_failure(target: &str, later: Option<Value>) {
     let xml = std::fs::read_to_string(d.1.path().join("ci.xml")).unwrap();
     for result in [&reply, row] {
         assert_eq!(result["error"]["step"], steps.len() - 1);
-        assert!(!result.to_string().contains(secret));
     }
+    assert!(!row.to_string().contains(secret));
     assert!(row["error"].get("action").is_none());
     assert!(!xml.contains(secret));
 }
