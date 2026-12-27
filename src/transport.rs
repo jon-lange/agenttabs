@@ -25,6 +25,8 @@ pub struct Tab {
     pub url: String,
     pub context: Option<String>,
     pub documents: u64,
+    pub own_navigations: u64,
+    pub answered_document: String,
     pub loaded: HashSet<String>,
     pub loaders_oldest_first: VecDeque<String>,
     pub problems: VecDeque<String>,
@@ -103,6 +105,7 @@ fn apply(tab: &mut Tab, method: &str, p: &Value) -> Option<(&'static str, Value)
             }
         }
         "Page.frameNavigated" if p["frame"]["id"] == tab.main_frame.as_str() => tab.url = text(&p["frame"]["url"]),
+        "Page.frameRequestedNavigation" if p["frameId"] == tab.main_frame.as_str() => tab.own_navigations += 1,
         "Page.navigatedWithinDocument" if p["frameId"] == tab.main_frame.as_str() => tab.url = text(&p["url"]),
         "Runtime.executionContextDestroyed" => {
             if tab.context.as_deref() == p["executionContextUniqueId"].as_str() {
@@ -156,11 +159,17 @@ fn apply(tab: &mut Tab, method: &str, p: &Value) -> Option<(&'static str, Value)
             tab.problem(format!("console.error: {}", parts.join(" ")));
         }
         "Network.requestWillBeSent" => {
+            if p["redirectResponse"].is_object() && p["type"] == "Document" && p["frameId"] == tab.main_frame.as_str() {
+                tab.answered_document = text(&p["loaderId"]);
+            }
             if !matches!(p["type"].as_str(), Some("EventSource" | "WebSocket" | "Ping")) && tab.inflight.len() < 1000 {
                 tab.inflight.insert(text(&p["requestId"]), text(&p["request"]["url"]));
             }
         }
         "Network.responseReceived" => {
+            if p["type"] == "Document" && p["frameId"] == tab.main_frame.as_str() {
+                tab.answered_document = text(&p["loaderId"]);
+            }
             let r = &p["response"];
             if r["status"].as_u64().unwrap_or(0) >= 400 {
                 tab.problem(format!("HTTP {}: {}", r["status"], r["url"].as_str().unwrap_or("")));

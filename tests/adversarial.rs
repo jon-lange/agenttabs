@@ -147,6 +147,8 @@ fn page(path: &str, query: &str) -> (&'static str, String) {
         "/catcher" => "<p id=t>Payment saved</p><button id=b onclick=\"hit('catcher')\">Under</button><div style=position:fixed;inset:0></div>".into(),
         "/press" => press(query),
         "/hot" => RELOAD_WITH_HELD_HANDLER.into(),
+        "/restless" => "<script>setInterval(()=>{location.href='/hold/never';fetch('/hit/restless')},20)</script>".into(),
+        "/own-reload" => "<button id=b>Arm</button><script>if(!sessionStorage.again){sessionStorage.again=1;fetch('/hold/own-reload').then(()=>location.reload())}</script>".into(),
         "/mine" => format!("<h1 id=h>page {query}</h1>"),
         "/draft" => {
             format!("<form method=post action=/sent?{query}><input aria-label=Name><button>Send</button></form>")
@@ -158,7 +160,11 @@ fn page(path: &str, query: &str) -> (&'static str, String) {
         _ if path.starts_with("/hold/") => "<h1>Paid</h1>".into(),
         _ => String::new(),
     };
-    let status = if path == "/broken" { "500 Internal Server Error" } else { "200 OK" };
+    let status = match path {
+        "/broken" => "500 Internal Server Error",
+        "/hold/empty" => "204 No Content",
+        _ => "200 OK",
+    };
     (status, format!("{HEAD}{body}"))
 }
 
@@ -830,6 +836,36 @@ fn a_click_waits_for_the_reloaded_page(c: &Ctx) {
     assert_eq!(c.site.count("GET /hit/hot"), 1);
 }
 
+fn opening_wins_over_a_reload_the_page_starts_itself(c: &Ctx) {
+    ok(&c.open("own-reload", "/own-reload", json!([click("#b")])));
+    let reply = thread::scope(|s| {
+        let run = s.spawn(|| c.open("own-reload", "/hold/next", json!([{"expect": {"css": "h1"}, "text": "Paid"}])));
+        c.site.arrived("GET /hold/next");
+        c.site.release_all_held_requests("own-reload");
+        while c.site.count("GET /hold/next") < 2 && !run.is_finished() {
+            thread::yield_now();
+        }
+        c.site.release_all_held_requests("next");
+        run.join().unwrap()
+    });
+    ok(&reply);
+    assert_eq!(reply["url"], c.site.url("/hold/next"));
+    ok(&c.open("own-reload", "/restless", json!([])));
+    let answered = json!({"session": "own-reload", "url": c.site.url("/hold/empty"), "deadline_ms": 2000});
+    let reply = thread::scope(|s| {
+        let run = s.spawn(|| call(&c.engine, answered));
+        c.site.arrived("GET /hold/empty");
+        let tried = c.site.count("GET /hit/restless");
+        while c.site.count("GET /hit/restless") < tried + 2 && !run.is_finished() {
+            thread::yield_now();
+        }
+        c.site.release_all_held_requests("empty");
+        run.join().unwrap()
+    });
+    fails(&reply, "navigation");
+    assert_eq!(c.site.count("GET /hold/empty"), 1);
+}
+
 fn busy(engine: &Engine, session: &str) -> bool {
     let status = engine.status();
     status["sessions"].as_array().unwrap().iter().any(|s| s["session"] == session && s["busy"] == true)
@@ -1111,6 +1147,7 @@ const CASES: &[Case] = &[
     ("a_lost_renderer_or_browser_is_local", a_lost_renderer_or_browser_is_local),
     ("a_client_that_leaves_takes_only_its_ephemeral_sessions", a_client_that_leaves_takes_only_its_ephemeral_sessions),
     ("a_click_waits_for_the_reloaded_page", a_click_waits_for_the_reloaded_page),
+    ("opening_wins_over_a_reload_the_page_starts_itself", opening_wins_over_a_reload_the_page_starts_itself),
     ("a_lost_page_does_nothing_until_it_is_opened_again", a_lost_page_does_nothing_until_it_is_opened_again),
     ("a_claimed_session_never_expires_under_its_client", a_claimed_session_never_expires_under_its_client),
     ("many_sessions_each_keep_their_own_page", many_sessions_each_keep_their_own_page),

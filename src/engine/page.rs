@@ -106,8 +106,23 @@ impl Run<'_> {
             self.open_tab().inspect_err(|_| self.tabs.discard_page())?;
         }
         let page = self.page()?;
-        page.state.lock().inflight.clear();
-        let nav = self.command("Page.navigate", json!({"url": url}))?;
+        let nav = loop {
+            let own_navigations = {
+                let mut tab = page.state.lock();
+                tab.inflight.clear();
+                tab.own_navigations
+            };
+            let nav = self.command("Page.navigate", json!({"url": url}))?;
+            let tab = page.state.lock();
+            let overtaken_by_the_page = nav["errorText"] == "net::ERR_ABORTED"
+                && nav["isDownload"] != true
+                && tab.own_navigations != own_navigations
+                && nav["loaderId"] != tab.answered_document.as_str();
+            drop(tab);
+            if !overtaken_by_the_page {
+                break nav;
+            }
+        };
         if let Some(e) = nav["errorText"].as_str().filter(|e| !e.is_empty()) {
             return Err(Error::new("navigation", format!("{url}: {e}")));
         }
