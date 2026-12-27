@@ -208,9 +208,24 @@ fn hidden_text(query: &str) -> String {
             "<div style='position:absolute;left:0;top:{}px;width:400px;height:60px;background:#ddd;pointer-events:none'>Please sign in again to continue, your session has ended</div>",
             if bad { 0 } else { 200 }
         ),
+        ("drawn_copy", bad) => format!(
+            "<svg style='position:absolute;left:0;top:{}px;width:400px;height:60px'><defs><rect id=r width=400 height=60 pointer-events=none></rect></defs><use href=#r fill=#ddd style='background:#ddd'></use></svg>",
+            if bad { 0 } else { 200 }
+        ),
+        ("own_layer", _) => {
+            "<div style='position:absolute;left:0;top:0;width:400px;height:60px;z-index:1;background:#ddd'></div>"
+                .into()
+        }
         _ => String::new(),
     };
-    format!("<div id=t style='{style}'>Payment saved</div>{cover}")
+    let text = match (kind, broken) {
+        ("own_layer", bad) => format!(
+            "<b style='position:relative;z-index:{};pointer-events:none'>Payment saved</b>",
+            if bad { 0 } else { 2 }
+        ),
+        _ => "Payment saved".into(),
+    };
+    format!("<div id=t style='{style}'>{text}</div>{cover}")
 }
 
 const TICKER: &str = "<p id=clock></p><p id=t>Order placed</p><script>
@@ -571,6 +586,8 @@ fn unreadable_text_is_reported(c: &Ctx) {
         ("color", "not_painted"),
         ("opacity", "hidden"),
         ("cover", "covered"),
+        ("drawn_copy", "covered"),
+        ("own_layer", "covered"),
         ("offscreen", "not_painted"),
         ("ellipsis", "clipped"),
     ];

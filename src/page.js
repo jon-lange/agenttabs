@@ -6,16 +6,19 @@
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
   const fail = (kind, message, extra) => ({ err: { kind, message, ...extra } });
 
-  function* roots(root = document) {
-    yield root;
-    for (const el of root.querySelectorAll('*')) {
-      if (el.shadowRoot) yield* roots(el.shadowRoot);
+  function roots(root = document, found = []) {
+    const elements = Array.from(root.querySelectorAll('*')), framed = root.querySelector('iframe,frame');
+    found.push({ root, elements });
+    for (const el of elements) {
+      if (el.shadowRoot) roots(el.shadowRoot, found);
+      if (!framed) continue;
       if (el.localName === 'iframe' || el.localName === 'frame') {
         let doc = null;
         try { doc = el.contentDocument; } catch {}
-        if (doc) yield* roots(doc);
+        if (doc) roots(doc, found);
       }
     }
+    return found;
   }
   const foreignFrames = () => [...document.querySelectorAll('iframe')].filter(f => {
     try { return !f.contentDocument; } catch { return true; }
@@ -76,7 +79,7 @@
     const k = documentPrefix + '-' + nextRef++; refs.set(k, { el: new WeakRef(el), rowFingerprint: rowFingerprint(el) }); return k;
   }
 
-  function find(loc) {
+  function find(loc, all) {
     if (loc.ref) {
       const r = refs.get(loc.ref), el = r?.el.deref();
       if (!r) return fail('stale_ref', `${loc.ref} does not belong to the document now on screen; observe again`,
@@ -87,7 +90,7 @@
       return { el };
     }
     const out = new Set();
-    for (const root of roots()) {
+    for (const { root } of all ?? roots()) {
       if (loc.css) {
         let list; try { list = root.querySelectorAll(loc.css); } catch { return fail('bad_locator', `invalid CSS selector ${loc.css}`); }
         for (const e of list) out.add(e);
@@ -136,8 +139,14 @@
   };
   const inside = (el, node) => { for (let n = node; n; n = n.parentNode || n.host) if (n === el) return true; return false; };
 
-  function includePointerTransparentLayers() {
-    const undo = [...roots()].map(root => {
+  function mayHideFromHitTests(el, target) {
+    if (el.localName === 'use') return true;
+    if (styleOf(el).pointerEvents === 'auto') return false;
+    return el.ownerDocument !== target.ownerDocument || inside(target, el) || inside(el, target) || opaque(el);
+  }
+  function includePointerTransparentLayers(all, target) {
+    if (!all.some(({ elements }) => elements.some(el => mayHideFromHitTests(el, target)))) return () => {};
+    const undo = all.map(({ root }) => {
       const sheet = new (root.ownerDocument || root).defaultView.CSSStyleSheet();
       sheet.replaceSync('*{pointer-events:auto!important}');
       root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
@@ -153,11 +162,10 @@
     }
   }
   function opaque(el) {
-    let o = 1;
-    for (let n = el; n; n = n.parentElement || n.getRootNode().host) o *= +styleOf(n).opacity;
-    if (/^(img|video|canvas)$/.test(el.localName)) return o >= 0.9;
     const c = styleOf(el).backgroundColor, a = c.match(/\/\s*([\d.]+)\)$/) || c.match(/^rgba\(.*,\s*([\d.]+)\)$/);
-    return o * (a ? +a[1] : 1) >= 0.9;
+    let o = a && !/^(img|video|canvas)$/.test(el.localName) ? +a[1] : 1;
+    for (let n = el; n && o >= 0.9; n = n.parentElement || n.getRootNode().host) o *= +styleOf(n).opacity;
+    return o >= 0.9;
   }
   function opaqueCoverAt(el, x, y) {
     for (;;) {
@@ -201,7 +209,7 @@
     return until(ms, last => {
       const give = (k, m, x) => { why = [k, m, x]; return last ? fail(k, m, { ...x, ...ready() }) : null; };
       if (document.readyState !== 'complete') return give('still_loading', 'the page has not finished loading, so its handlers may be missing');
-      const f = find(loc);
+      const all = roots(), f = find(loc, all);
       if (f?.err) return f;
       if (!f) return give('not_found', `nothing matches ${JSON.stringify(loc)}`, foreignFrames() ? { cross_origin_frames: foreignFrames() } : {});
       const el = f.el;
@@ -229,7 +237,8 @@
         const hit = deepHit(el, x, y);
         if (!hit || !inside(el, hit)) return give('occluded', `${describe(el)} is covered by ${hit ? describe(hit) : 'nothing on screen'}`);
       }
-      for (const root of roots()) {
+      const afterFocusHandlers = kind === 'fill' ? roots() : all;
+      for (const { root } of afterFocusHandlers) {
         const w = root.defaultView;
         if (w && w !== window && !w.__atWatched) { guardFrameInput(w); w.__atWatched = true; }
       }
@@ -287,11 +296,12 @@
     }
     return [out, looked < all.length];
   }
+  let measured = null;
   function measure(spec) {
-    const f = find(spec.loc);
+    const all = roots(), f = find(spec.loc, all);
     if (f?.err) return f;
     if (!f) return { miss: 'not_found' };
-    const el = f.el, field = /^(input|textarea|select)$/.test(el.localName);
+    const el = measured = f.el, field = /^(input|textarea|select)$/.test(el.localName);
     const observed = field ? el.value : norm(el.innerText ?? el.textContent);
     if (spec.gone && !shown(el)) return { miss: 'hidden' };
     if (spec.text != null && (spec.contains ? !observed.includes(norm(spec.text)) : observed !== norm(spec.text)))
@@ -304,7 +314,7 @@
       : partial ? 'only the first 80 words were looked at' : parts.length ? undefined : 'there are no words to look for in the pixels';
     const [ox, oy] = frameOffsetInTopViewport(el);
     let L = 1e9, T = 1e9, R = -1e9, B = -1e9, total = 0, seen = 0, by = null, cover = null; const rects = [];
-    const conceal = includePointerTransparentLayers();
+    const conceal = includePointerTransparentLayers(all, el);
     for (const [word, r, parent] of boxes) {
       L = Math.min(L, r.left); T = Math.min(T, r.top); R = Math.max(R, r.right); B = Math.max(B, r.bottom);
       const blankLeading = word ? r.height * 0.12 : 0;
@@ -343,7 +353,7 @@
       if (m.err) return m;
       if (m.miss) return last ? fail(m.miss, m.miss === 'text_mismatch' ? 'the text on the page differs' : `no visible match for ${JSON.stringify(spec.loc)}`,
         { observed: m.observed ?? null, rect: m.rect, ...ready(), ...(foreignFrames() ? { cross_origin_frames: foreignFrames() } : {}) }) : null;
-      if (toView(m, find(spec.loc).el)) m = measure(spec);
+      if (toView(m, measured)) m = measure(spec);
       const bad = m.fraction < 0.98 || m.cover;
       if (!bad) { if (animating() && !last) return null; beforeScreenshot = JSON.stringify(m); return m; }
       const k = JSON.stringify(m), now = performance.now();
@@ -366,7 +376,7 @@
       const m = measure(spec), r = m.rect;
       if (m.err || m.miss || m.cover || m.fraction < 0.98 || !r || r.x < 0 || r.y < 0 ||
           r.x + r.width > innerWidth || r.y + r.height > innerHeight ||
-          find(spec.loc).el.ownerDocument !== document) break;
+          measured.ownerDocument !== document) break;
       specs.push(spec);
       seen.push(m);
     }
@@ -383,7 +393,7 @@
 
   function view(maxText, maxControls) {
     const controls = [], seenText = []; let more = 0, budget = maxText;
-    for (const root of roots()) for (const el of root.querySelectorAll(CONTROL)) {
+    for (const { root } of roots()) for (const el of root.querySelectorAll(CONTROL)) {
       const r = role(el); if (!r || !shown(el)) continue;
       if (controls.length >= maxControls) { more++; continue; }
       const c = { ref: refOf(el), role: r, name: name(el).slice(0, 80) };
