@@ -7,6 +7,11 @@ Any process with access to the socket can use or close any session and stop the
 daemon. Session names are public to those clients. Only run trusted test files.
 They can navigate the browser and request writes to golden image paths.
 
+A call without a session name gets a page no other client can name, read or close.
+Its context is discarded before the reply. Its pictures stay under `shots/` until
+there are more than 1,000 of them or 256 MiB, then the oldest go first. None is
+removed within a minute of its answer, so a burst can exceed those limits.
+
 Each session has its own Chromium browser context. A page cannot directly read
 another session's DOM, cookies or local storage through AgentTabs. The driver
 uses a private pipe and runs its helper in an isolated JavaScript world.

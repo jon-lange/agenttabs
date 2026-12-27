@@ -411,3 +411,180 @@ fn private_at_click() {
 fn private_at_expect() {
     private_fill_failure("input", Some(json!({"expect":{"css":"p"},"text":"wrong"})));
 }
+
+const HOLDS_A_REQUEST: &str = "<p>here<script>fetch('/signal')</script>";
+
+fn once(id: u64, url: &str, steps: Value) -> Value {
+    json!({"id": id, "url": url, "steps": steps, "deadline_ms": 60000})
+}
+
+fn soon(mut request: Value) -> Value {
+    request["deadline_ms"] = json!(1500);
+    request
+}
+
+fn never() -> Value {
+    json!([{"expect": {"css": "#never"}}])
+}
+
+type Signals = std::sync::mpsc::Receiver<std::net::TcpStream>;
+
+fn opened(signals: &Signals) -> std::net::TcpStream {
+    let page = signals.recv_timeout(Duration::from_secs(10)).unwrap();
+    page.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    page
+}
+
+fn given_back(mut page: std::net::TcpStream) {
+    use std::io::{ErrorKind, Read};
+    match page.read(&mut [0]) {
+        Ok(0) => {}
+        Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
+        other => panic!("the page still holds its request: {other:?}"),
+    }
+}
+
+impl Daemon {
+    fn is_empty(&self) {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = self.client().ask(json!({"op": "status"}));
+            assert_eq!(status["sessions"], json!([]));
+            if status["active"] == 0 && status["queued"] == 0 {
+                return;
+            }
+            assert!(Instant::now() < end, "{status}");
+        }
+    }
+}
+
+#[test]
+fn a_check_without_a_session_gives_its_page_back_and_keeps_its_picture() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start();
+    let (url, signals) = signaling_page(HOLDS_A_REQUEST);
+    let out = d.cli(&["run", "--url", &url, "--save", "once.json", "expect", "p", "here"]).output().unwrap();
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(out.status.success(), "{reply}");
+    given_back(opened(&signals));
+    d.is_empty();
+    assert!(reply["page"].as_str().unwrap().contains("given back"), "{reply}");
+    let shot = Path::new(reply["steps"][0]["shot"].as_str().unwrap());
+    assert_eq!(std::fs::read(shot).unwrap(), std::fs::read(d.1.path().join("once.json.0.png")).unwrap());
+    for private in [shot, shot.parent().unwrap(), shot.parent().unwrap().parent().unwrap()] {
+        assert_eq!(private.metadata().unwrap().permissions().mode() & 0o077, 0, "{private:?}");
+    }
+    d.replay(&["once.json"], true);
+}
+
+#[test]
+fn a_check_without_a_session_gives_its_page_back_on_every_way_out() {
+    let d = Daemon::start();
+    let (url, signals) = signaling_page(HOLDS_A_REQUEST);
+    let mut a = d.client();
+
+    let failed = a.ask(soon(once(1, &url, json!([{"expect": {"css": "p"}, "text": "gone"}]))));
+    given_back(opened(&signals));
+    assert_eq!(failed["error"]["kind"], "text_mismatch", "{failed}");
+    assert!(failed["error"]["look_again"].as_str().unwrap().contains("-s NAME"), "{failed}");
+    let shot = failed["error"]["shot"].as_str().or(failed["shot"].as_str());
+    assert!(shot.is_some_and(|s| Path::new(s).is_file()), "{failed}");
+
+    assert_eq!(a.ask(soon(once(2, &url, never())))["ok"], false);
+    given_back(opened(&signals));
+
+    a.send(once(3, &url, never()));
+    let cancelled = opened(&signals);
+    let during = d.client().ask(json!({"op": "status"}));
+    assert_eq!((&during["active"], &during["sessions"]), (&json!(1), &json!([])));
+    a.send(json!({"id": 4, "op": "cancel", "target": 3}));
+    let replies = [a.reply(), a.reply()];
+    assert!(replies.iter().any(|r| r["error"]["kind"] == "cancelled"), "{replies:?}");
+    given_back(cancelled);
+
+    let mut leaver = d.client();
+    leaver.send(once(5, &url, never()));
+    let left = opened(&signals);
+    drop(leaver);
+    given_back(left);
+    d.is_empty();
+
+    a.send(once(6, &url, never()));
+    let crashed = opened(&signals);
+    let pid = d.client().ask(json!({"op": "status"}))["browser_pid"].to_string();
+    assert!(Command::new("kill").args(["-9", &pid]).status().unwrap().success());
+    assert_eq!(a.reply()["error"]["kind"], "browser_crashed");
+    given_back(crashed);
+
+    assert_eq!(a.ask(once(7, &url, json!([{"read": {"css": "p"}}])))["ok"], true);
+    given_back(opened(&signals));
+    d.is_empty();
+}
+
+#[test]
+fn a_stopped_daemon_takes_the_unnamed_pages_with_it() {
+    let mut d = Daemon::start();
+    let (url, signals) = signaling_page(HOLDS_A_REQUEST);
+    let mut a = d.client();
+    a.send(once(1, &url, never()));
+    let held = opened(&signals);
+    d.client().ask(json!({"op": "stop"}));
+    d.0.wait().unwrap();
+    given_back(held);
+    assert_eq!(std::fs::read_dir(d.1.path().join("profiles")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_check_without_a_session_and_url_opens_nothing_and_says_what_to_pass() {
+    let d = Daemon::start();
+    for command in ["run", "see"] {
+        let out = d.cli(&[command]).stderr(Stdio::piped()).output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{said}");
+        assert!(said.contains("--url") && said.contains("-s"), "{said}");
+    }
+    let mut a = d.client();
+    assert_eq!(a.ask(json!({"steps": never()}))["error"]["kind"], "usage");
+    for session in [json!(null), json!(""), json!(7), json!("once 1")] {
+        let reply = a.ask(json!({"session": session, "url": "http://127.0.0.1:1/"}));
+        assert_eq!(reply["error"]["kind"], "bad_request", "{reply}");
+    }
+    assert!(a.ask(json!({"op": "status"}))["browser_pid"].is_null());
+}
+
+#[test]
+fn checks_without_a_session_share_nothing_with_each_other_or_a_named_one() {
+    let d = Daemon::start();
+    let url = page(
+        "<p></p><script>(async()=>{const seen=[document.cookie,localStorage.length,(await caches.keys()).length];
+        document.cookie='mark=1;max-age=999';localStorage.mark=1;await caches.open('mark');
+        document.querySelector('p').textContent='seen:'+seen})()</script>",
+    );
+    let mut a = d.client();
+    let clean = json!([{"expect": {"css": "p"}, "text": "seen:,0,0"}]);
+    let mut named = once(1, &url, clean.clone());
+    named["session"] = json!("app");
+    assert_eq!(a.ask(named.clone())["ok"], true);
+    for id in 2..4 {
+        let reply = a.ask(once(id, &url, clean.clone()));
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    named["steps"] = json!([{"expect": {"css": "p"}, "text": "seen:mark=1,1,1"}]);
+    let kept = a.ask(named);
+    assert_eq!(kept["ok"], true, "{kept}");
+    assert!(kept.get("page").is_none(), "{kept}");
+}
+
+#[test]
+fn a_view_without_a_session_hands_out_no_references() {
+    let d = Daemon::start();
+    let url = page("<button>Save</button><p>here");
+    let mut a = d.client();
+    let mut request = json!({"url": url, "view": true});
+    let seen = a.ask(request.clone());
+    assert_eq!(seen["view"]["controls"], json!([{"role": "button", "name": "Save"}]), "{seen}");
+    let failed = a.ask(soon(once(1, &url, json!([{"expect": {"css": "p"}, "text": "gone"}]))));
+    assert_eq!(failed["view"]["controls"], json!([{"role": "button", "name": "Save"}]), "{failed}");
+    request["session"] = json!("app");
+    assert!(a.ask(request)["view"]["controls"][0]["ref"].is_string());
+}

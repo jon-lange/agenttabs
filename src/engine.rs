@@ -15,12 +15,12 @@ use browser::Browser;
 pub use browser::Options;
 use serde_json::{Value, json};
 pub use state::Engine;
-use state::{Deadline, Gate, Run, Session, Tabs, cancelled, field, ms};
+use state::{Deadline, Gate, Picture, Run, Session, Tabs, cancelled, field, ms, surplus};
 use std::{
     fs,
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -28,6 +28,13 @@ use std::{
 
 const STEPS: [&str; 5] = ["fill", "click", "press", "expect", "read"];
 const CONTEXTS_BEFORE_IDLE_RETIREMENT: u64 = 1024;
+
+pub fn page_is_named_or_given(req: &Value) -> Result<()> {
+    if req.get("session").is_some() || req.get("url").is_some() {
+        return Ok(());
+    }
+    Err(Error::new("usage", "pass --url URL for a one-off check, or -s SESSION to go on with an open page"))
+}
 
 fn validate(req: &Value) -> Result<()> {
     let bad = |m: String| Err(Error::new("bad_request", m));
@@ -102,6 +109,8 @@ impl Engine {
             browser: Mutex::default(),
             sessions: Mutex::default(),
             expired: Mutex::default(),
+            unnamed: Mutex::default(),
+            answered: Mutex::default(),
             gate: Gate::default(),
             tokens: AtomicU64::new(1),
         }
@@ -146,9 +155,13 @@ impl Engine {
     }
 
     fn discard(&self, name: &str, slot: &Session) {
+        self.release(slot);
+        let _ = fs::remove_dir_all(self.shot_dir(name, slot));
+    }
+
+    fn release(&self, slot: &Session) {
         slot.closing.store(true, Ordering::Relaxed);
         crate::recover(&slot.tabs).take();
-        let _ = fs::remove_dir_all(self.shot_dir(name, slot));
         let mut browser = crate::recover(&self.browser);
         if let Some(b) = browser.as_ref()
             && b.context_requests.load(Ordering::Relaxed) >= CONTEXTS_BEFORE_IDLE_RETIREMENT
@@ -169,6 +182,37 @@ impl Engine {
         })
     }
 
+    fn unnamed_slot(&self) -> Result<Arc<Session>> {
+        let slot = self.slot("", true);
+        let mut unnamed = self.unnamed.lock()?;
+        unnamed.retain(|s| s.strong_count() > 0);
+        unnamed.push(Arc::downgrade(&slot));
+        Ok(slot)
+    }
+
+    fn give_back(
+        &self,
+        slot: &Session,
+        mut tabs: MutexGuard<Option<Tabs>>,
+        reply: &mut Value,
+        result: Result<()>,
+    ) -> Result<()> {
+        let opened = tabs.take().is_some();
+        drop(tabs);
+        self.release(slot);
+        let mut answered = crate::recover(&self.answered);
+        answered.extend(crate::recover(&slot.shots).drain(..).map(Picture::answered_now));
+        if !opened {
+            return result;
+        }
+        reply["page"] = json!("given back with its storage; name a session (-s NAME) to keep it");
+        for control in reply.pointer_mut("/view/controls").and_then(Value::as_array_mut).into_iter().flatten() {
+            control.as_object_mut().map(|c| c.remove("ref"));
+        }
+        result
+            .map_err(|e| e.with("look_again", json!("the page is gone; repeat the call with -s NAME to keep it open")))
+    }
+
     pub fn claim(&self, name: &str) -> bool {
         let mut sessions = crate::recover(&self.sessions);
         let free = !sessions.contains_key(name);
@@ -179,6 +223,10 @@ impl Engine {
     }
 
     pub fn sweep(&self, idle: Duration) {
+        for old in surplus(&mut crate::recover(&self.answered), Instant::now()) {
+            let _ = fs::remove_file(&old);
+            let _ = old.parent().map(fs::remove_dir);
+        }
         let mut sessions = crate::recover(&self.sessions);
         let old: Vec<_> = sessions
             .iter()
@@ -217,6 +265,10 @@ impl Engine {
         for n in names {
             self.close(&n);
         }
+        let unnamed: Vec<_> = crate::recover(&self.unnamed).iter().filter_map(Weak::upgrade).collect();
+        for slot in unnamed {
+            self.release(&slot);
+        }
         crate::recover(&self.browser).take();
     }
 
@@ -234,13 +286,17 @@ impl Engine {
 
     fn admit(&self, req: &Value, cancel: &AtomicBool, start: Instant, reply: &mut Value) -> Result<()> {
         validate(req)?;
-        let name = req["session"].as_str().unwrap_or("");
-        if name.is_empty() || name.len() > 64 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-        {
-            return Err(Error::new("bad_request", "session must be 1 to 64 letters, digits, - or _"));
-        }
+        page_is_named_or_given(req)?;
+        let valid = |n: &&str| {
+            (1..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        };
+        let bad = || Error::new("bad_request", "session must be 1 to 64 letters, digits, - or _");
+        let name = req.get("session").map(|s| s.as_str().filter(valid).ok_or_else(bad)).transpose()?;
         let end = start + Duration::from_millis(req["deadline_ms"].as_u64().unwrap_or(10_000).clamp(1, 600_000));
-        let slot = self.sessions.lock()?.entry(name.into()).or_insert_with(|| self.slot(name, false)).clone();
+        let slot = match name {
+            Some(n) => self.sessions.lock()?.entry(n.into()).or_insert_with(|| self.slot(n, false)).clone(),
+            None => self.unnamed_slot()?,
+        };
         *crate::recover(&slot.used) = Some(start);
         let deadline = Deadline { end, cancel };
         let _mine = slot.gate.enter(1, deadline)?;
@@ -250,9 +306,10 @@ impl Engine {
         if slot.closing.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
-        let result = self.enter(req, &slot, &mut guard, name, deadline, reply);
+        let folder = format!("once-{}", std::process::id());
+        let result = self.enter(req, &slot, &mut guard, name.unwrap_or(&folder), deadline, reply);
         *crate::recover(&slot.used) = Some(Instant::now());
-        result
+        if name.is_none() { self.give_back(&slot, guard, reply, result) } else { result }
     }
 
     fn enter(
@@ -335,7 +392,9 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    use super::state::{JUST_ANSWERED, MAX_PICTURE_BYTES, MAX_PICTURES};
     use super::*;
+    use std::collections::VecDeque;
 
     #[test]
     fn a_worn_browser_retires_only_after_the_last_session_leaves() {
@@ -357,6 +416,19 @@ mod tests {
         assert_eq!(engine.status()["browser_pid"], pid);
         assert!(engine.close("held"));
         assert!(engine.status()["browser_pid"].is_null());
+    }
+
+    #[test]
+    fn old_pictures_leave_in_order_once_there_are_too_many_or_they_are_too_big() {
+        let now = Instant::now();
+        let picture = |name: String, bytes| Picture { path: name.into(), bytes, answered: now };
+        let later = now + JUST_ANSWERED + Duration::from_millis(1);
+        let many = || (0..MAX_PICTURES + 2).map(|i| picture(i.to_string(), 1)).collect::<VecDeque<_>>();
+        assert!(surplus(&mut many(), now + JUST_ANSWERED).is_empty());
+        assert_eq!(surplus(&mut many(), later), [Path::new("0"), Path::new("1")]);
+        let mut big: VecDeque<_> = ["a", "b", "c"].map(|n| picture(n.into(), MAX_PICTURE_BYTES / 2)).into();
+        assert_eq!(surplus(&mut big, later), [Path::new("a")]);
+        assert_eq!(big.len(), 2);
     }
 
     #[test]

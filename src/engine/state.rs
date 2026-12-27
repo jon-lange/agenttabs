@@ -5,12 +5,40 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 pub(super) const CANCELLATION_INTERVAL: Duration = Duration::from_millis(100);
+pub(super) const MAX_PICTURES: usize = 1000;
+pub(super) const MAX_PICTURE_BYTES: u64 = 256 * 1024 * 1024;
+pub(super) const JUST_ANSWERED: Duration = Duration::from_secs(60);
+
+pub(super) struct Picture {
+    pub(super) path: PathBuf,
+    pub(super) bytes: u64,
+    pub(super) answered: Instant,
+}
+
+impl Picture {
+    pub(super) fn answered_now(path: PathBuf) -> Self {
+        Self { bytes: path.metadata().map_or(0, |m| m.len()), path, answered: Instant::now() }
+    }
+}
+
+pub(super) fn surplus(oldest_first: &mut VecDeque<Picture>, now: Instant) -> Vec<PathBuf> {
+    let mut bytes: u64 = oldest_first.iter().map(|p| p.bytes).sum();
+    let mut old = Vec::new();
+    while (oldest_first.len() > MAX_PICTURES || bytes > MAX_PICTURE_BYTES)
+        && oldest_first.front().is_some_and(|p| now.saturating_duration_since(p.answered) > JUST_ANSWERED)
+        && let Some(picture) = oldest_first.pop_front()
+    {
+        bytes -= picture.bytes;
+        old.push(picture.path);
+    }
+    old
+}
 
 #[derive(Default)]
 pub(super) struct Gate {
@@ -110,6 +138,8 @@ pub struct Engine {
     pub(super) browser: Mutex<Option<Arc<Browser>>>,
     pub(super) sessions: Mutex<HashMap<String, Arc<Session>>>,
     pub(super) expired: Mutex<HashSet<String>>,
+    pub(super) unnamed: Mutex<Vec<Weak<Session>>>,
+    pub(super) answered: Mutex<VecDeque<Picture>>,
     pub(super) gate: Gate,
     pub(super) tokens: AtomicU64,
 }

@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
-use agenttabs::{Error, Result, daemon, suite};
+use agenttabs::{Error, Result, daemon, page_is_named_or_given, suite};
 use serde_json::{Value, json};
 use std::{env, io, path::Path, process::ExitCode, thread, time::Duration};
 
 const USAGE: &str = "\
-agenttabs run -s SESSION [options] STEP...   open, act and verify in one call
+agenttabs run [-s SESSION] [options] STEP...   open, act and verify in one call
+  -s SESSION         keep the page open under this name; without it the page and its storage
+                     last for this one call, which then needs --url
   --url URL          open this page first
   --build ID         require <meta name=build content=ID> on screen before acting
   --deadline MS      for the whole call, queue included (default 10000)
@@ -13,7 +15,7 @@ agenttabs run -s SESSION [options] STEP...   open, act and verify in one call
   --save FILE        keep the passing steps as a test
  steps:  fill LOCATOR TEXT | click LOCATOR | press KEY | read LOCATOR
          expect LOCATOR [TEXT] | contains LOCATOR TEXT | gone LOCATOR
-agenttabs see -s SESSION [--url URL] [--shot view]   what is on screen now
+agenttabs see [-s SESSION] [--url URL] [--shot view]   what is on screen now
 agenttabs test FILE|DIR... [--url URL] [--build ID] [--jobs N] [--seed N] [--junit FILE]
 agenttabs close -s SESSION | status | stop | daemon
 agenttabs rpc                         JSON lines on stdin and stdout, for long-lived clients
@@ -102,6 +104,7 @@ fn main_inner() -> Result<bool> {
         "daemon" => daemon::serve(&dir, Duration::from_secs(300), Duration::from_secs(1800)).map(|()| true),
         "run" | "see" => {
             let (mut req, save) = request(rest)?;
+            page_is_named_or_given(&req)?;
             if cmd == "see" {
                 req["view"] = json!(true);
             }

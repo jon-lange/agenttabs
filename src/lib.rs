@@ -6,7 +6,7 @@ pub mod suite;
 mod transport;
 mod visual;
 
-pub use engine::{Engine, Options};
+pub use engine::{Engine, Options, page_is_named_or_given};
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone)]

@@ -56,17 +56,19 @@ Install the CLI from the repository root.
 cargo install --locked --path .
 ```
 
-Choose a unique session name for each agent. Here’s how to check the form above if it’s running on `localhost:5173`.
+Here’s how to check the form above if it’s running on `localhost:5173`.
 
 ```sh
 mkdir -p ui-tests
-agenttabs run -s team \
+agenttabs run \
   --url http://localhost:5173 \
   --save ui-tests/team.test.json \
   fill 'label=Name' Ada \
   click 'role=button[Save]' \
   expect '#toast' 'Saved Ada'
 ```
+
+The page and its storage are given back when the command ends, and the screenshots stay. To go on with the same page in a later command, name a session with `-s team`, unique to each agent, and release it with `agenttabs close -s team`.
 
 After a pass, review the saved JSON and PNG before committing them. The JSON includes form values.
 
@@ -87,11 +89,11 @@ A failure exits with code `1`. When both screenshots are available, `agenttabs-r
 
 ## Paste this into `AGENTS.md`
 
-> For UI changes, use `agenttabs` on this worktree’s preview. Pick a unique session name. Reproduce the user’s steps and check the outcome with `expect`. Only claim visual confirmation when that step returns `"checked": "visual"`. Show the screenshot. For a bug fix, use `--save` and replay the test.
+> For UI changes, use `agenttabs` on this worktree’s preview. Pass `--url` each time. Name a session (`-s`, unique to you) only to go on with a page across commands, and close it afterwards. Reproduce the user’s steps and check the outcome with `expect`. Only claim visual confirmation when that step returns `"checked": "visual"`. Show the screenshot. For a bug fix, use `--save` and replay the test.
 
 If your preview exposes `<meta name="build" content="abc123">`, use `--build abc123` with `run` or `test` to wait for that build before acting.
 
-Inspect the page with `agenttabs see -s team --shot view`. Release the session with `agenttabs close -s team`. See `agenttabs help` for all commands.
+Look at a page with `agenttabs see --url http://localhost:5173 --shot view`, or at an open session with `agenttabs see -s team --shot view`. See `agenttabs help` for all commands.
 
 ## How does it compare with Playwright?
 
@@ -109,7 +111,7 @@ These [recorded results](LEDGER.jsonl) cover five interleaved trials per tool on
 
 AgentTabs is in early development and drives Chromium only. Use it with trusted local clients. Anyone with access to the daemon can control any session. See [Security](SECURITY.md).
 
-An idle page stays open for 30 minutes, with its unsaved state. After that, or after a crash, calls do nothing and say why until you open the address again. Start each saved test from a reproducible state.
+An idle page of a named session stays open for 30 minutes, with its unsaved state. After that, or after a crash, calls do nothing and say why until you open the address again. Start each saved test from a reproducible state.
 
 A picture check waits for images that are still loading where it looks. It cannot see them in an iframe from another origin, in a closed shadow root or behind a canvas. There, check for text that appears once they are ready.
 
