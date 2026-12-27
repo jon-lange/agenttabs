@@ -7,7 +7,7 @@ const USAGE: &str = "\
 agenttabs run -s SESSION [options] STEP...   open, act and verify in one call
   --url URL          open this page first
   --build ID         require <meta name=build content=ID> on screen before acting
-  --changed FILE     wait for a fresh script or style request on this open page
+  --changed FILE     wait until the open page has loaded this edited script or style; only expect and read
   --deadline MS      for the whole call, queue included (default 10000)
   --shot region|view|failure|none   evidence for each expect (default region)
   --view             also return controls, text and references

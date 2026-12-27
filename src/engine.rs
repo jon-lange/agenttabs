@@ -71,6 +71,9 @@ fn validate(req: &Value) -> Result<()> {
             "expect" => &["text", "contains", "gone", "golden", "update_golden"][..],
             _ => &[],
         };
+        if req.get("changed").is_some() && !matches!(*kind, "expect" | "read") {
+            return bad(format!("steps[{i}]: --changed only looks; run {kind} in a second call once it has passed"));
+        }
         if s.get("golden").is_some_and(|g| !g.as_str().is_some_and(|g| Path::new(g).is_absolute())) {
             return bad(format!("steps[{i}]: golden must be an absolute path"));
         }

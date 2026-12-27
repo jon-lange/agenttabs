@@ -3,6 +3,10 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
     process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 
@@ -24,6 +28,8 @@ fn only_a_finished_request_after_the_edit_proves_the_open_page() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", server.local_addr().unwrap());
     let file = dir.path().join("src/app.js");
+    let clicked = Arc::new(AtomicBool::new(false));
+    let acted = clicked.clone();
     thread::spawn(move || {
         for mut conn in server.incoming().flatten() {
             let mut input = BufReader::new(&conn);
@@ -34,9 +40,14 @@ fn only_a_finished_request_after_the_edit_proves_the_open_page() {
                     "200 OK",
                     "text/html",
                     "<p>Saved Ada</p><script src='/src/app.js?t=1'></script><script src='/src/bad.js'></script><script src='/bare.js'></script><img src='/src/image.png'>
-                    <button onclick=\"const r=new XMLHttpRequest();r.open('GET','/edit',false);r.send()\">Edit</button>
+                    <button onclick=\"fetch('/act')\">Act</button>
+                    <b style='position:absolute;top:3000px'>Below</b>
+                    <script>onscroll=()=>{const r=new XMLHttpRequest();r.open('GET','/edit',false);r.send()}</script>
                     <a href='/'>Reload</a>",
                 )
+            } else if line.starts_with("GET /act ") {
+                acted.store(true, Ordering::SeqCst);
+                ("200 OK", "text/plain", "")
             } else if line.starts_with("GET /edit ") {
                 std::fs::write(&file, "again").unwrap();
                 ("200 OK", "text/plain", "")
@@ -58,7 +69,8 @@ fn only_a_finished_request_after_the_edit_proves_the_open_page() {
     let broken = check("src/bad.js");
     let bare = check("src/bare.js");
     let image = check("src/image.png");
-    let race = cli(&["run", "-s", "team", "--changed", "src/app.js", "click", "button", "expect", "p"]);
+    let act = cli(&["run", "-s", "team", "--changed", "src/app.js", "click", "button", "expect", "p"]);
+    let race = cli(&["run", "-s", "team", "--changed", "src/app.js", "expect", "b", "Below"]);
     std::fs::write(dir.path().join("src/app.js"), "new").unwrap();
     let stale = check("src/app.js");
     let missing = check("src/missing.js");
@@ -76,6 +88,8 @@ fn only_a_finished_request_after_the_edit_proves_the_open_page() {
         assert_eq!(reply(o)["error"]["kind"], "change_unseen");
     }
     assert_eq!(missing.status.code(), Some(2));
+    assert_eq!(reply(act)["error"]["kind"], "bad_request");
+    assert!(!clicked.load(Ordering::SeqCst), "a refused call still clicked");
     assert_eq!(reply(race)["error"]["kind"], "changed_again");
     let lost = reply(reload);
     assert_eq!(lost["reloaded"], true, "{lost}");
