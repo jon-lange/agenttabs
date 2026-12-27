@@ -75,10 +75,13 @@ pub fn serve(dir: &Path, idle_exit: Duration, idle_session: Duration) -> Result<
     let startup = fs::File::create(dir.join("startup.lock"))?;
     startup.lock()?;
     let directory_lock = fs::File::create(dir.join("lock"))?;
-    if directory_lock.try_lock().is_err() {
-        return Err(Error::new("already_running", "another agenttabs daemon owns this directory"));
-    }
     let socket = dir.join("run.sock");
+    if directory_lock.try_lock().is_err() {
+        if greeted(&socket).is_ok() {
+            return Err(Error::new("already_running", "another agenttabs daemon owns this directory"));
+        }
+        directory_lock.lock()?;
+    }
     let _ = fs::remove_file(&socket);
     let active = env::var("AGENTTABS_ACTIVE")
         .ok()
@@ -114,12 +117,14 @@ pub fn serve(dir: &Path, idle_exit: Duration, idle_session: Duration) -> Result<
         })
     };
     for conn in listener.incoming() {
+        let mut connected = crate::recover(&clients);
         if stop.load(Ordering::Relaxed) {
             break;
         }
         let Ok(conn) = conn else { continue };
+        connected.0 += 1;
+        drop(connected);
         let (engine, clients, stop, watch) = (engine.clone(), clients.clone(), stop.clone(), watch.thread().clone());
-        crate::recover(&clients).0 += 1;
         thread::Builder::new().stack_size(256 * 1024).spawn(move || {
             let _ = client(&engine, conn, &stop);
             let (connected, last_used) = &mut *crate::recover(&clients);
@@ -203,6 +208,7 @@ fn client(engine: &Arc<Engine>, conn: UnixStream, stop: &AtomicBool) -> Result<(
                     send_background(&out, &reply);
                 })?;
             }
+            "hello" => send(&out, &json!({"id": req["id"], "ok": true}))?,
             "cancel" => {
                 let found =
                     crate::recover(&running).get(&req["target"].to_string()).map(|c| c.store(true, Ordering::Relaxed));
@@ -243,9 +249,15 @@ fn client(engine: &Arc<Engine>, conn: UnixStream, stop: &AtomicBool) -> Result<(
     Ok(())
 }
 
+pub fn greeted(socket: &Path) -> Result<UnixStream> {
+    let conn = UnixStream::connect(socket)?;
+    ask(&conn, &json!({"op": "hello"}))?;
+    Ok(conn)
+}
+
 pub fn connect(dir: &Path) -> Result<UnixStream> {
     let socket = dir.join("run.sock");
-    if let Ok(c) = UnixStream::connect(&socket) {
+    if let Ok(c) = greeted(&socket) {
         return Ok(c);
     }
     find_browser()?;
@@ -264,8 +276,8 @@ pub fn connect(dir: &Path) -> Result<UnixStream> {
         .spawn()?;
     let mut signal = [0];
     let notified = ready.read(&mut signal);
-    UnixStream::connect(socket).map_err(|e| {
-        let reason = notified.err().unwrap_or(e);
+    greeted(&socket).map_err(|e| {
+        let reason = notified.err().map_or(e, Error::from).message;
         Error::new("daemon", format!("the daemon did not start ({reason}); see {}", dir.join("daemon.log").display()))
     })
 }

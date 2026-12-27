@@ -668,3 +668,122 @@ fn a_stalled_browser_does_not_hold_back_the_answer_of_an_unnamed_check() {
     assert!(waited < Duration::from_secs(10), "{waited:?}");
     given_back(held);
 }
+
+fn signal(name: &str, pid: &Value) -> bool {
+    Command::new("kill").args([name, &pid.to_string()]).stderr(Stdio::null()).status().unwrap().success()
+}
+
+fn command(dir: &Path, args: &[&str]) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agenttabs"));
+    let out = cmd.env("AGENTTABS_DIR", dir).args(args).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{args:?} was not answered: {said}"))
+}
+
+fn meets_a_leaving_daemon(idle: Duration, leave: impl FnOnce(&Path)) {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let home = dir.path().to_owned();
+    let old = std::thread::spawn(move || agenttabs::daemon::serve(&home, idle, Duration::from_secs(60)).unwrap());
+    let url = page("<p>here");
+    let check = ["run", "--url", &url, "expect", "p", "here"];
+    let mut a = connected(dir.path());
+    assert_eq!(a.ask(once(1, &url, json!([{"read": {"css": "p"}}])))["ok"], true);
+    let browser = a.ask(json!({"op": "status"}))["browser_pid"].clone();
+    drop(a);
+    assert!(signal("-STOP", &browser));
+    leave(dir.path());
+    let end = Instant::now() + Duration::from_secs(20);
+    while dir.path().join("run.sock").exists() {
+        assert!(Instant::now() < end, "the daemon never left");
+        std::thread::yield_now();
+    }
+    assert_eq!(command(dir.path(), &["status"])["running"], false);
+    assert!(signal("-0", &browser), "the old browser was gone before the next command");
+    let reply = command(dir.path(), &check);
+    let only_one = !signal("-0", &browser);
+    let next = command(dir.path(), &["status"]);
+    command(dir.path(), &["stop"]);
+    old.join().unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(only_one, "two browsers shared a directory");
+    assert_ne!(next["browser_pid"], browser, "{next}");
+}
+
+#[test]
+fn a_command_that_meets_a_stopping_daemon_is_answered_by_the_next_one() {
+    meets_a_leaving_daemon(Duration::from_secs(60), |dir| {
+        assert_eq!(connected(dir).ask(json!({"op": "stop"}))["ok"], true);
+    });
+}
+
+#[test]
+fn a_command_that_meets_a_daemon_leaving_after_its_idle_time_is_answered_by_the_next_one() {
+    meets_a_leaving_daemon(Duration::from_millis(10), |_| {});
+}
+
+#[test]
+fn a_command_right_after_a_stop_works_every_time() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let url = page("<p>here");
+    for _ in 0..4 {
+        let reply = command(dir.path(), &["run", "--url", &url, "expect", "p", "here"]);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(command(dir.path(), &["stop"])["ok"], true);
+    }
+}
+
+#[test]
+fn a_daemon_that_hangs_up_was_never_given_the_steps() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let leaving = std::os::unix::net::UnixListener::bind(dir.path().join("run.sock")).unwrap();
+    let seen = std::thread::spawn(move || {
+        let mut line = String::new();
+        BufReader::new(leaving.accept().unwrap().0).read_line(&mut line).unwrap();
+        line
+    });
+    let url = page("<p>here");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agenttabs"));
+    let out =
+        cmd.env("AGENTTABS_DIR", dir.path()).args(["run", "--url", &url, "expect", "p", "here"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    let sent = seen.join().unwrap();
+    command(dir.path(), &["stop"]);
+    assert!(!sent.contains("steps"), "a daemon that never answered got the steps: {sent}");
+    assert!(out.status.success(), "{said}");
+}
+
+#[test]
+fn a_stopping_daemon_starts_no_new_work() {
+    let mut d = Daemon::start();
+    let url = page("<p>here");
+    let mut a = d.client();
+    assert_eq!(a.ask(once(1, &url, json!([{"read": {"css": "p"}}])))["ok"], true);
+    let browser = a.ask(json!({"op": "status"}))["browser_pid"].clone();
+    assert!(signal("-STOP", &browser));
+    d.client().ask(json!({"op": "stop"}));
+    while d.1.path().join("run.sock").exists() {
+        std::thread::yield_now();
+    }
+    let refused = a.ask(once(2, &url, json!([{"read": {"css": "p"}}])));
+    d.0.wait().unwrap();
+    assert_eq!(refused["error"]["kind"], "stopping", "{refused}");
+    assert!(refused["error"]["message"].as_str().unwrap().contains("nothing was done"), "{refused}");
+}
+
+#[test]
+fn a_command_refused_by_a_stopping_daemon_goes_to_the_next_one() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let leaving = std::os::unix::net::UnixListener::bind(dir.path().join("run.sock")).unwrap();
+    let old = std::thread::spawn(move || {
+        let mut conn = Client(BufReader::new(leaving.accept().unwrap().0));
+        assert_eq!(conn.reply()["op"], "hello");
+        conn.send(json!({"ok": true}));
+        assert!(conn.reply()["steps"].is_array());
+        drop(leaving);
+        conn.send(json!({"ok": false, "error": {"kind": "stopping", "message": "nothing was done"}}));
+    });
+    let reply = command(dir.path(), &["run", "--url", &page("<p>here"), "expect", "p", "here"]);
+    command(dir.path(), &["stop"]);
+    old.join().unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+}

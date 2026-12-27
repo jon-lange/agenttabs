@@ -109,6 +109,9 @@ fn main_inner() -> Result<bool> {
                 req["view"] = json!(true);
             }
             let mut reply = daemon::ask(&daemon::connect(&dir)?, &req)?;
+            while reply["error"]["kind"] == "stopping" {
+                reply = daemon::ask(&daemon::connect(&dir)?, &req)?;
+            }
             if reply["ok"] == true
                 && let Some(path) = save
                 && let Err(e) = suite::save_with_evidence(&req, &reply, Path::new(&path))
@@ -123,7 +126,7 @@ fn main_inner() -> Result<bool> {
         "close" | "status" | "stop" => {
             let mut req = request(rest)?.0;
             req["op"] = json!(cmd);
-            let Ok(conn) = std::os::unix::net::UnixStream::connect(dir.join("run.sock")) else {
+            let Ok(conn) = daemon::greeted(&dir.join("run.sock")) else {
                 println!("{}", json!({"ok": true, "running": false}));
                 return Ok(true);
             };

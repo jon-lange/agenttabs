@@ -134,6 +134,7 @@ impl Engine {
             unnamed_folder: format!("{NO_SESSION_CAN_HAVE_THIS_PREFIX}{started}"),
             opt,
             browser: Mutex::default(),
+            stopping: AtomicBool::new(false),
             sessions: Mutex::default(),
             expired: Mutex::default(),
             unnamed: Mutex::default(),
@@ -146,6 +147,9 @@ impl Engine {
 
     fn browser(&self) -> Result<Arc<Browser>> {
         let mut b = self.browser.lock()?;
+        if self.stopping.load(Ordering::Relaxed) {
+            return Err(Error::new("stopping", "the daemon is stopping; nothing was done"));
+        }
         if let Some(browser) = b.as_ref().filter(|b| !b.wire.closed()) {
             browser.context_requests.fetch_add(1, Ordering::Relaxed);
             return Ok(browser.clone());
@@ -293,6 +297,8 @@ impl Engine {
     }
 
     pub fn shutdown(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
+        let browser = crate::recover(&self.browser).take();
         let names: Vec<_> = crate::recover(&self.sessions).keys().cloned().collect();
         for n in names {
             self.close(&n);
@@ -301,7 +307,7 @@ impl Engine {
         for slot in unnamed {
             self.release(&slot);
         }
-        crate::recover(&self.browser).take();
+        drop(browser);
     }
 
     pub fn run(&self, req: &Value, cancel: &AtomicBool) -> Value {
@@ -529,5 +535,17 @@ mod tests {
         });
         let result = gate.enter(1, Deadline { end: Instant::now(), cancel: &AtomicBool::new(false) });
         assert_eq!(result.err().unwrap().kind, "poisoned");
+    }
+
+    #[test]
+    fn an_engine_that_was_shut_down_starts_no_browser() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let browser = crate::daemon::find_browser().unwrap();
+        let engine = Engine::new(Options { dir: dir.path().into(), browser, active: 1 });
+        engine.shutdown();
+        let request = json!({"url": "http://127.0.0.1:1/"});
+        let reply = engine.run(&request, &AtomicBool::new(false));
+        assert_eq!(reply["error"]["kind"], "stopping", "{reply}");
+        assert!(engine.status()["browser_pid"].is_null());
     }
 }

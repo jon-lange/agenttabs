@@ -146,6 +146,7 @@ pub(super) struct Run<'a> {
 pub struct Engine {
     pub(super) opt: Options,
     pub(super) browser: Mutex<Option<Arc<Browser>>>,
+    pub(super) stopping: AtomicBool,
     pub(super) sessions: Mutex<HashMap<String, Arc<Session>>>,
     pub(super) expired: Mutex<HashSet<String>>,
     pub(super) unnamed: Mutex<Vec<Weak<Session>>>,
