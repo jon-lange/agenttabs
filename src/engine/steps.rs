@@ -5,9 +5,7 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 impl Run<'_> {
     pub(super) fn all(&mut self, req: &Value, reply: &mut Value) -> Result<()> {
-        let was_parked = self.tabs.parked.is_some();
-        self.resume(req, reply)?;
-        if let Some(url) = req["url"].as_str().filter(|_| !was_parked) {
+        if let Some(url) = req["url"].as_str() {
             let t = Instant::now();
             self.goto(url)?;
             reply["timing"]["open_ms"] = json!(ms(t));

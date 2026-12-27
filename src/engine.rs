@@ -4,8 +4,6 @@ mod state;
 
 mod page;
 
-mod parking;
-
 mod capture;
 
 mod input;
@@ -121,7 +119,7 @@ impl Engine {
             .map(|(n, s)| {
                 json!({
                         "session": n, "busy": crate::recover(&s.gate.state).0 > 0,
-                        "parked": s.tabs.try_lock().is_ok_and(|t| t.as_ref().is_some_and(|t| t.parked.is_some())),
+                        "parked": s.tabs.try_lock().is_ok_and(|t| t.as_ref().is_some_and(|t| t.released)),
                 "idle_s": crate::recover(&s.used).map(|t| t.elapsed().as_secs()),
                     })
             })
@@ -179,17 +177,19 @@ impl Engine {
     }
 
     pub fn park(&self, idle: Duration) {
-        let sessions: Vec<_> = crate::recover(&self.sessions).iter().map(|(n, s)| (n.clone(), s.clone())).collect();
+        let sessions: Vec<_> = crate::recover(&self.sessions).values().cloned().collect();
         let never = AtomicBool::new(false);
-        for (name, slot) in &sessions {
+        for slot in &sessions {
             if crate::recover(&slot.used).is_none_or(|t| t.elapsed() < idle) {
                 continue;
             }
             let Ok(_mine) = slot.gate.enter(1, Deadline { end: Instant::now(), cancel: &never }) else { continue };
             let Ok(mut guard) = slot.tabs.lock() else { continue };
             let Some(tabs) = guard.as_mut().filter(|t| t.page.is_some()) else { continue };
-            let end = Instant::now() + Duration::from_secs(2);
-            Run { engine: self, name, slot, tabs, deadline: Deadline { end, cancel: &never } }.park();
+            if tabs.page.as_ref().is_some_and(|p| p.state.lock().problems.is_empty()) {
+                tabs.discard_page();
+                tabs.released = true;
+            }
         }
     }
 
@@ -251,6 +251,10 @@ impl Engine {
                 Some(("browser_crashed", "the browser exited; this session's page and storage are gone".to_owned()))
             }
             Some(p) => p.state.lock().dead.clone().map(|d| ("page_crashed", d)),
+            None if t.released => Some((
+                "page_released",
+                "this page was put away while idle and its state is gone; nothing was done".into(),
+            )),
             None => None,
         });
         if let Some((kind, message)) = lost {
@@ -273,7 +277,7 @@ impl Engine {
                 .wire
                 .call(None, "Target.createBrowserContext", json!({"disposeOnDetach": true}))
                 .map_err(|e| Error::new("browser", e))?;
-            *guard = Some(Tabs { context: field(&made, "browserContextId")?, browser, page: None, parked: None });
+            *guard = Some(Tabs { context: field(&made, "browserContextId")?, browser, page: None, released: false });
         }
         let mut run = Run {
             engine: self,

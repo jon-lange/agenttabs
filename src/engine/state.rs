@@ -69,18 +69,11 @@ pub(super) struct Page {
     pub(super) state: Arc<TabState>,
 }
 
-pub(super) struct Parked {
-    pub(super) url: String,
-    pub(super) digest: Value,
-    pub(super) storage: Value,
-    pub(super) problems: VecDeque<String>,
-}
-
 pub(super) struct Tabs {
     pub(super) browser: Arc<Browser>,
     pub(super) context: String,
     pub(super) page: Option<Page>,
-    pub(super) parked: Option<Parked>,
+    pub(super) released: bool,
 }
 
 impl Drop for Tabs {

@@ -753,28 +753,28 @@ fn busy(engine: &Engine, session: &str) -> bool {
     status["sessions"].as_array().unwrap().iter().any(|s| s["session"] == session && s["busy"] == true)
 }
 
-fn a_parked_page_resumes_only_if_it_is_the_same(c: &Ctx) {
+fn a_released_page_does_nothing_until_it_is_opened_again(c: &Ctx) {
     let own = Own::new();
-    let run = |session: &str, path: Option<String>, steps: Value| {
-        let mut request = json!({"session": session, "steps": steps});
-        if let Some(path) = path {
-            request["url"] = json!(c.site.url(&path));
+    let run = |url: Option<&str>, steps: Value| {
+        let mut request = json!({"session": "draft", "steps": steps});
+        if let Some(url) = url {
+            request["url"] = json!(url);
         }
         call(&own.engine, request)
     };
-    let fill = json!({"fill": {"label": "Name"}, "value": "Ada"});
-    ok(&run("untouched", Some("/draft?untouched".into()), json!([])));
-    ok(&run("half", Some("/draft?half".into()), json!([fill])));
+    let address = c.site.url("/draft?released");
+    ok(&run(Some(&address), json!([])));
     own.engine.park(Duration::ZERO);
-    assert!(own.engine.status()["sessions"].as_array().unwrap().iter().all(|s| s["parked"] == true));
-    let same = run("untouched", None, json!([click("button")]));
-    ok(&same);
-    assert_eq!(same["resumed"], "same", "{same:#}");
-    c.site.arrived("POST /sent?untouched");
-    let changed = run("half", None, json!([click("button")]));
-    fails(&changed, "needs_observation");
-    assert_eq!(changed["resumed"], "changed", "{changed:#}");
-    assert_eq!(c.site.count("POST /sent?half"), 0);
+    assert_eq!(own.engine.status()["sessions"][0]["parked"], true);
+    for steps in [json!([click("button")]), json!([{"read": {"css": "button"}}]), json!([click("button")])] {
+        fails(&run(None, steps), "page_released");
+    }
+    assert_eq!(c.site.count("POST /sent?released"), 0);
+    let opened = run(Some(&address), json!([{"read": {"css": "button"}}]));
+    ok(&opened);
+    assert_eq!(opened["recovered_from"], "page_released", "{opened:#}");
+    ok(&run(None, json!([click("button")])));
+    c.site.arrived("POST /sent?released");
     own.engine.shutdown();
 }
 
@@ -804,7 +804,7 @@ fn many_sessions_each_keep_their_own_page(c: &Ctx) {
     round(true);
     round(false);
     own.engine.park(Duration::ZERO);
-    round(false);
+    round(true);
     own.engine.shutdown();
 }
 
@@ -1008,7 +1008,7 @@ const CASES: &[Case] = &[
     ("a_lost_renderer_or_browser_is_local", a_lost_renderer_or_browser_is_local),
     ("a_client_that_leaves_takes_only_its_ephemeral_sessions", a_client_that_leaves_takes_only_its_ephemeral_sessions),
     ("a_click_waits_for_the_reloaded_page", a_click_waits_for_the_reloaded_page),
-    ("a_parked_page_resumes_only_if_it_is_the_same", a_parked_page_resumes_only_if_it_is_the_same),
+    ("a_released_page_does_nothing_until_it_is_opened_again", a_released_page_does_nothing_until_it_is_opened_again),
     ("many_sessions_each_keep_their_own_page", many_sessions_each_keep_their_own_page),
     ("a_transparent_click_catcher_hides_nothing", a_transparent_click_catcher_hides_nothing),
     ("a_click_is_only_ok_when_the_click_arrives", a_click_is_only_ok_when_the_click_arrives),

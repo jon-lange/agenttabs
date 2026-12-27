@@ -228,20 +228,6 @@ impl Job {
                     return Err("no visual recovery".into());
                 }
             }
-            "park" => {
-                self.request(json!({"url":url,"steps":[verify],"shot":"none"}), "")?;
-                if !wait(|| {
-                    status(watch)["sessions"]
-                        .as_array()
-                        .is_some_and(|v| v.iter().any(|s| s["session"] == self.session && s["parked"] == true))
-                }) {
-                    return Err("never parked".into());
-                }
-                let r = self.request(json!({"steps":[verify]}), "")?;
-                if r["resumed"] != "same" || r["steps"][0]["checked"] != "visual" {
-                    return Err("did not resume same page".into());
-                }
-            }
             "disconnect" => return self.disconnect(watch),
             _ => {}
         }
@@ -462,7 +448,7 @@ pub fn run() {
     assert!((seconds > 0.) != (total > 0), "choose --count or --seconds");
     let limits: Value = serde_json::from_str(include_str!("../../../bench/soak.json")).unwrap();
     let mut rng = Rng::new(a["seed"].as_u64().unwrap());
-    let daemon = Daemon::start(a["binary"].as_str().unwrap(), Some("1"));
+    let daemon = Daemon::start(a["binary"].as_str().unwrap(), None);
     let watch = UnixStream::connect(daemon.dir.path().join("run.sock")).unwrap();
     watch.set_read_timeout(Some(ms(5000))).unwrap();
     let caps =
@@ -479,7 +465,7 @@ pub fn run() {
     let mut first = true;
     while if total > 0 { run.done < total } else { start.elapsed().as_secs_f64() < seconds } {
         if cases.is_empty() {
-            cases = rng.order(vec!["clipped", "stale", "disconnect", "crash", "park"]);
+            cases = rng.order(vec!["clipped", "stale", "disconnect", "crash"]);
         }
         let n = if total > 0 { clients.min(total - run.done) } else { clients };
         if !run.batch(n, cases.pop().unwrap(), rng.below(n)) {

@@ -68,7 +68,8 @@ pub fn find_browser() -> Result<PathBuf> {
 }
 
 pub fn serve(dir: &Path, idle_exit: Duration, idle_session: Duration) -> Result<()> {
-    let park = Duration::from_secs(env::var("AGENTTABS_PARK_S").ok().and_then(|n| n.parse().ok()).unwrap_or(30));
+    let release_after = env::var("AGENTTABS_PARK_S").ok().and_then(|n| n.parse().ok()).map(Duration::from_secs);
+    let check_every = release_after.map_or(Duration::from_secs(5), |t| t / 4);
     fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     let startup = fs::File::create(dir.join("startup.lock"))?;
@@ -98,8 +99,10 @@ pub fn serve(dir: &Path, idle_exit: Duration, idle_session: Duration) -> Result<
         thread::spawn(move || {
             let mut quiet = Instant::now();
             while !stop.load(Ordering::Relaxed) {
-                thread::park_timeout((park / 4).clamp(Duration::from_millis(500), Duration::from_secs(5)));
-                engine.park(park);
+                thread::park_timeout(check_every.clamp(Duration::from_millis(500), Duration::from_secs(5)));
+                if let Some(idle) = release_after {
+                    engine.park(idle);
+                }
                 engine.sweep(idle_session);
                 if clients.load(Ordering::Relaxed) > 0 || engine.session_count() > 0 {
                     quiet = Instant::now();

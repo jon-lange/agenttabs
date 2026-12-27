@@ -37,7 +37,7 @@ Look in `target/slice/` for the pictures. The demo also builds the CLI at `targe
 
 - `agenttabs see -s NAME` shows what is on screen: address, controls with references, text.
 - Every agent picks its own session name. Sessions never share cookies, storage or pages, and every reply names the page it came from.
-- A tab nobody uses for 30 seconds is put away and brought back on the next call. If it comes back different, the call stops before touching anything.
+- An idle page stays open, so a half-filled form or an unsaved draft is still there on the next call.
 - Long-lived programs talk JSON lines through `agenttabs rpc`. Rust programs use the `agenttabs` crate.
 
 `agenttabs help` lists everything.

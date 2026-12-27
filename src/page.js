@@ -407,20 +407,5 @@
   const awaitBuild = (want, ms) => until(ms, last => build() === want && document.readyState === 'complete' ? { build: want } :
     last ? fail('stale_build', `expected build ${want}, but the page shows ${build() ?? 'no build marker'}`, { observed: build() }) : null);
 
-  function digest() {
-    let h = 5381;
-    const add = s => { for (let i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; };
-    for (const root of roots()) {
-      add((root.body || root).textContent || '');
-      for (const el of root.querySelectorAll('input,textarea,select,dialog,details')) add(`${el.value}|${el.checked}|${el.open}|${el.disabled}`);
-    }
-    return `${h}@${Math.round(scrollX)},${Math.round(scrollY)}`;
-  }
-  const park = () => ({ url: location.href, digest: digest(), storage: { ...sessionStorage } });
-  const resume = (want, ms) => {
-    const [x, y] = want.split('@')[1].split(',');
-    return until(ms, last => { scrollTo(+x, +y); return digest() === want ? { same: true } : last ? { same: false } : null; });
-  };
-
-  globalThis.__at = { disarm: () => { armed = null; }, park, resume, view, prep, expect, confirm, group, confirmGroup, value, awaitBuild, abort: () => { generation++; armed = null; } };
+  globalThis.__at = { disarm: () => { armed = null; }, view, prep, expect, confirm, group, confirmGroup, value, awaitBuild, abort: () => { generation++; armed = null; } };
 })();

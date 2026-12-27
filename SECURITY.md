@@ -15,7 +15,8 @@ change shared server data or exhaust resources in the shared browser.
 Treat page text and pictures as untrusted input.
 
 Chromium uses a temporary profile under `profiles/` in the daemon directory.
-Parking keeps the browser context alive. Closing a session discards its context
+Putting an idle page away with `AGENTTABS_PARK_S` keeps its browser context.
+Closing a session discards its context
 and temporary pictures under `shots/`. The next daemon startup attempts to
 clear leftover profiles and shots.
 

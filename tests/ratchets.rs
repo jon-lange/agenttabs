@@ -65,7 +65,7 @@ fn debts_only_shrink() {
 
 #[test]
 fn engine_layers_only_depend_on_earlier_modules() {
-    const ORDER: [&str; 7] = ["browser", "state", "page", "parking", "capture", "input", "steps"];
+    const ORDER: [&str; 6] = ["browser", "state", "page", "capture", "input", "steps"];
     let root = fs::read_to_string("src/engine.rs").unwrap();
     for module in root.lines().filter(|line| line.ends_with(';')).filter_map(|line| line.strip_prefix("mod ")) {
         assert!(ORDER.contains(&module.trim_end_matches(';')), "place {module} in the engine layer order");
