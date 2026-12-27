@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "frozen": "2026-12-26, limits unchanged since version 1. Version 1 placed the quiet run at random in a trial, and quiet builds drifted from 0.65 to 0.97 s across it. Version 2 brackets every swarm run with quiet runs, uses a longer window and adds early parking",
+  "swarm": {"agents": 100, "mean_think_s": 15, "window_s": 45, "park_s": 5, "pattern": "each agent keeps one session, pauses 0 to 30 s, then saves a name and verifies the pixels"},
+  "foreground": {"quiet_s": 8, "build": "cargo test --no-run of this crate after touching src/lib.rs, repeated for the whole window", "keystroke": "every 40 ms a process wakes, does 2 ms of work and reports how long after its due time it finished"},
+  "limits": {"build_median_slowdown": 0.10, "keystroke_p95_added_ms": 4.0, "swap_growth_mib": 64},
+  "order": "pw-pooled, agenttabs and agenttabs-parked in random order in each trial, each between two quiet runs"
+}

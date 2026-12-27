@@ -1,0 +1,20 @@
+{
+  "workflow": "Fresh browser context, navigate, fill Name, click Save, await exact visible toast, capture its text bounds, close context.",
+  "preview": "demo/app",
+  "build_id": "09937ab79c3e",
+  "delay_ms": 0,
+  "viewport": {"width": 1280, "height": 720},
+  "scale": 1,
+  "headless": true,
+  "sandbox": true,
+  "field": "#name",
+  "button": "button",
+  "toast": "#toast",
+  "prefix": "Saved ",
+  "padding_px": 8,
+  "min_ink_rows": 9,
+  "oracle": "Exact DOM text, demo/slice.py ink_rows on PNG and exactly one matching POST to the correct preview. Score offline.",
+  "timing": "Whole driver tree startup through shutdown. Barrier after first job per client. Steady ends at last job close. Latency from client submission through close, including failures.",
+  "defaults": {"clients": 10, "jobs": 5, "trials": 2, "seed": 1729},
+  "modes": ["pw-pooled", "pw-server", "agent-browser", "agent-browser-cdp", "agenttabs"]
+}

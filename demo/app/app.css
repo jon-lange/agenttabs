@@ -1,0 +1,5 @@
+body { font: 16px/1.5 system-ui, sans-serif; margin: 2rem; color: #1c2430; }
+form { display: flex; gap: .5rem; align-items: center; }
+input, button { font: inherit; padding: .4rem .7rem; }
+#toast { background: #e7f6ec; color: #14532d; border-radius: 6px; padding: .6rem 1rem; width: 28rem; }
+li { padding: .25rem 0; }

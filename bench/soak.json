@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "growth_mib": 256,
+  "fds": 2048,
+  "processes": 60,
+  "shots_per_client": 2,
+  "p95_ratio": 1.5,
+  "targets": "25 clients. Allow a quarter GiB for Chromium caches, 64 descriptors per tab plus 448 shared, two processes per tab plus ten shared, one evidence image plus one recovery image per tab and 50% scheduling jitter. Compare mean tree footprint and pooled save p95 in the first and last tenth of full batches. Enforce absolute caps at every batch before closing sessions."
+}

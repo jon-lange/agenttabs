@@ -1,0 +1,10 @@
+{"mode": "live", "clients": 10, "seed": 1000, "verified": 10, "idle_mib": 302, "peak_mib": 325, "p50_ms": 79, "last_ms": 82, "cpu_ms_per_check": 32.9, "draft": {"kept": 10}, "bad": []}
+{"mode": "parked", "clients": 10, "seed": 1000, "verified": 10, "idle_mib": 51, "peak_mib": 283, "p50_ms": 126, "last_ms": 130, "cpu_ms_per_check": 81.2, "draft": {"refused": 10}, "bad": []}
+{"mode": "parked", "clients": 10, "seed": 1001, "verified": 10, "idle_mib": 51, "peak_mib": 279, "p50_ms": 111, "last_ms": 128, "cpu_ms_per_check": 80.1, "draft": {"refused": 10}, "bad": []}
+{"mode": "live", "clients": 10, "seed": 1001, "verified": 10, "idle_mib": 304, "peak_mib": 327, "p50_ms": 77, "last_ms": 79, "cpu_ms_per_check": 32.0, "draft": {"kept": 10}, "bad": []}
+{"mode": "parked", "clients": 10, "seed": 1002, "verified": 10, "idle_mib": 51, "peak_mib": 284, "p50_ms": 129, "last_ms": 140, "cpu_ms_per_check": 81.4, "draft": {"refused": 10}, "bad": []}
+{"mode": "live", "clients": 10, "seed": 1002, "verified": 10, "idle_mib": 302, "peak_mib": 340, "p50_ms": 86, "last_ms": 88, "cpu_ms_per_check": 35.9, "draft": {"kept": 10}, "bad": []}
+{"mode": "parked", "clients": 10, "seed": 1003, "verified": 10, "idle_mib": 51, "peak_mib": 288, "p50_ms": 133, "last_ms": 141, "cpu_ms_per_check": 84.6, "draft": {"refused": 10}, "bad": []}
+{"mode": "live", "clients": 10, "seed": 1003, "verified": 10, "idle_mib": 304, "peak_mib": 327, "p50_ms": 76, "last_ms": 85, "cpu_ms_per_check": 30.8, "draft": {"kept": 10}, "bad": []}
+{"mode": "live", "clients": 10, "seed": 1004, "verified": 10, "idle_mib": 303, "peak_mib": 326, "p50_ms": 77, "last_ms": 78, "cpu_ms_per_check": 31.8, "draft": {"kept": 10}, "bad": []}
+{"mode": "parked", "clients": 10, "seed": 1004, "verified": 10, "idle_mib": 51, "peak_mib": 278, "p50_ms": 132, "last_ms": 138, "cpu_ms_per_check": 84.7, "draft": {"refused": 10}, "bad": []}

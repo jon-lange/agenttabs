@@ -1,0 +1,10 @@
+{
+  "name": "agenttabs-baselines",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Node baseline only. The Rust driver does not depend on Playwright.",
+  "devDependencies": {
+    "agent-browser": "0.45.1",
+    "playwright": "1.62.1"
+  }
+}

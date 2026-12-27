@@ -1,0 +1,37 @@
+name: Sweeps
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 7 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sweeps
+  cancel-in-progress: true
+
+jobs:
+  sweep:
+    if: toJSON(github.event.repository.fork) == 'false'
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      AGENTTABS_BROWSER: ${{ github.workspace }}/target/chrome-headless-shell-mac-arm64/chrome-headless-shell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: scripts/chromium.sh
+      - name: Burst and thinking agents
+        run: |
+          cargo build --locked --release --bin agenttabs --example bench
+          for n in 25 50 100; do
+            target/release/examples/bench burst --clients "$n" --trials 5 >> target/burst.jsonl
+            target/release/examples/bench thinking --agents "$n" >> target/thinking.jsonl
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: sweeps
+          path: target/*.jsonl
