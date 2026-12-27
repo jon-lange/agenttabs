@@ -33,14 +33,11 @@ fn validate(req: &Value) -> Result<()> {
     let bad = |m: String| Err(Error::new("bad_request", m));
     if let Some(k) = req.as_object().and_then(|o| {
         o.keys().find(|k| {
-            !["id", "op", "session", "url", "build", "changed", "steps", "deadline_ms", "shot", "view", "ephemeral"]
+            !["id", "op", "session", "url", "build", "steps", "deadline_ms", "shot", "view", "ephemeral"]
                 .contains(&k.as_str())
         })
     }) {
         return bad(format!("unknown field {k}"));
-    }
-    if req.get("changed").is_some() && req.get("url").is_some() {
-        return bad("--changed requires an already open page, omit --url".into());
     }
     if let Some(u) = req.get("url")
         && !u.as_str().is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"))
@@ -71,9 +68,6 @@ fn validate(req: &Value) -> Result<()> {
             "expect" => &["text", "contains", "gone", "golden", "update_golden"][..],
             _ => &[],
         };
-        if req.get("changed").is_some() && !matches!(*kind, "expect" | "read") {
-            return bad(format!("steps[{i}]: --changed only looks; run {kind} in a second call once it has passed"));
-        }
         if s.get("golden").is_some_and(|g| !g.as_str().is_some_and(|g| Path::new(g).is_absolute())) {
             return bad(format!("steps[{i}]: golden must be an absolute path"));
         }

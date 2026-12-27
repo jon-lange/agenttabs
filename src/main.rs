@@ -7,7 +7,6 @@ const USAGE: &str = "\
 agenttabs run -s SESSION [options] STEP...   open, act and verify in one call
   --url URL          open this page first
   --build ID         require <meta name=build content=ID> on screen before acting
-  --changed FILE     wait until the open page has loaded this edited script or style; only expect and read
   --deadline MS      for the whole call, queue included (default 10000)
   --shot region|view|failure|none   evidence for each expect (default region)
   --view             also return controls, text and references
@@ -74,14 +73,6 @@ fn request(args: &[String]) -> Result<(Value, Option<String>)> {
             "-s" | "--session" => req["session"] = json!(value()?),
             "--url" => req["url"] = json!(value()?),
             "--build" => req["build"] = json!(value()?),
-            "--changed" => {
-                let path = Path::new(&value()?).canonicalize().map_err(|e| usage(format!("--changed: {e}")))?;
-                let file = path
-                    .strip_prefix(env::current_dir()?)
-                    .map_err(|_| usage("--changed must be inside the working directory"))?;
-                let ns = agenttabs::change::stamp(&path)?;
-                req["changed"] = json!({"path":path,"file":file,"mtime_ns":ns});
-            }
             "--shot" => req["shot"] = json!(value()?),
             "--deadline" => {
                 req["deadline_ms"] = json!(value()?.parse::<u64>().map_err(|_| usage("--deadline takes milliseconds"))?)

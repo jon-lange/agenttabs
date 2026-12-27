@@ -91,14 +91,6 @@ A failure exits with code `1`. When both screenshots are available, `agenttabs-r
 
 If your preview exposes `<meta name="build" content="abc123">`, use `--build abc123` with `run` or `test` to wait for that build before acting.
 
-With a dev server such as Vite, name the file you just edited and look at the page that is already open:
-
-```sh
-agenttabs run -s team --changed src/app.css expect '#toast' 'Saved Ada'
-```
-
-The check waits until the page has loaded that edit. It refuses if the edit cannot be proven. This is on `main` and comes with the next release.
-
 Inspect the page with `agenttabs see -s team --shot view`. Release the session with `agenttabs close -s team`. See `agenttabs help` for all commands.
 
 ## How does it compare with Playwright?
