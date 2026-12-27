@@ -1,0 +1,78 @@
+name: Diagnose
+on:
+  push:
+    branches: ['ci-diagnose-*']
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    runs-on: macos-15
+    timeout-minutes: 10
+    env: &env
+      AGENTTABS_BROWSER: ${{ github.workspace }}/target/chrome-headless-shell-mac-arm64/chrome-headless-shell
+      RUST_TEST_THREADS: 4
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - &browser
+        run: scripts/chromium.sh
+      - &build
+        run: cargo test --no-run
+        timeout-minutes: 4
+      - run: cargo test --lib too_late
+        timeout-minutes: 1
+      - run: cargo test --lib leaving_a_stalled_browser
+        timeout-minutes: 1
+      - run: cargo test --lib arrived_unread
+        timeout-minutes: 1
+      - run: cargo test --lib a_browser_that_dies
+        timeout-minutes: 1
+      - run: cargo test --lib a_browser_that_never_reads
+        timeout-minutes: 1
+      - run: cargo test --lib
+        timeout-minutes: 2
+  daemon:
+    runs-on: macos-15
+    timeout-minutes: 10
+    env: *env
+    steps:
+      - *checkout
+      - *browser
+      - *build
+      - run: cargo test --test daemon a_stalled_browser
+        timeout-minutes: 1
+      - run: cargo test --test daemon a_large_step
+        timeout-minutes: 1
+      - run: cargo test --test daemon a_command
+        timeout-minutes: 2
+      - run: cargo test --test daemon a_stopping_daemon
+        timeout-minutes: 1
+      - run: cargo test --test daemon replay
+        timeout-minutes: 2
+      - run: cargo test --test daemon
+        timeout-minutes: 3
+  adversarial:
+    runs-on: macos-15
+    timeout-minutes: 10
+    env: *env
+    steps:
+      - *checkout
+      - *browser
+      - *build
+      - run: /usr/bin/time -l cargo test --test adversarial
+        timeout-minutes: 3
+      - run: cargo test --test setup --test ratchets
+        timeout-minutes: 2
+  lint:
+    runs-on: macos-15
+    timeout-minutes: 10
+    env: *env
+    steps:
+      - *checkout
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --quiet -- -D warnings
+        timeout-minutes: 4
