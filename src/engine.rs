@@ -15,7 +15,7 @@ use browser::Browser;
 pub use browser::Options;
 use serde_json::{Value, json};
 pub use state::Engine;
-use state::{Deadline, Gate, Picture, Run, Session, Tabs, cancelled, field, ms, surplus};
+use state::{Deadline, Gate, Picture, Run, Session, Tabs, cancelled, ms, surplus};
 use std::{
     collections::VecDeque,
     fs,
@@ -229,7 +229,7 @@ impl Engine {
         reply: &mut Value,
         result: Result<()>,
     ) -> Result<()> {
-        let opened = tabs.take().is_some();
+        let opened = tabs.take().is_some_and(|t| t.context.is_some());
         drop(tabs);
         self.release(slot);
         let mut answered = crate::recover(&self.answered);
@@ -381,16 +381,7 @@ impl Engine {
                 return Err(Error::new("no_page", "this session has no page yet; pass a url"));
             }
             let browser = self.browser()?;
-            let made = browser
-                .wire
-                .call(None, "Target.createBrowserContext", json!({"disposeOnDetach": true}))
-                .map_err(|e| Error::new("browser", e))?;
-            *guard = Some(Tabs {
-                context: field(&made, "browserContextId")?,
-                browser,
-                page: None,
-                unreported: Default::default(),
-            });
+            *guard = Some(Tabs { context: None, browser, page: None, unreported: Default::default() });
         }
         let mut run = Run {
             engine: self,
@@ -547,5 +538,108 @@ mod tests {
         let reply = engine.run(&request, &AtomicBool::new(false));
         assert_eq!(reply["error"]["kind"], "stopping", "{reply}");
         assert!(engine.status()["browser_pid"].is_null());
+    }
+
+    struct Stall {
+        engine: Engine,
+        pid: String,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Stall {
+        fn new() -> Self {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let browser = crate::daemon::find_browser().unwrap();
+            let engine = Engine::new(Options { dir: dir.path().into(), browser, active: 4 });
+            assert_eq!(engine.run(&asks("warm", 9000), &AtomicBool::new(false))["error"]["kind"], "navigation");
+            let pid = engine.status()["browser_pid"].to_string();
+            Self { engine, pid, _dir: dir }
+        }
+
+        fn signal(&self, name: &str) {
+            assert!(std::process::Command::new("kill").args([name, &self.pid]).status().unwrap().success());
+        }
+
+        fn contexts_and_pages(&self) -> (usize, usize) {
+            let browser = self.engine.browser().unwrap();
+            let ask =
+                |method| browser.wire.post(None, method, json!({})).unwrap().wait(Duration::from_secs(9)).unwrap();
+            let targets = ask("Target.getTargets")["targetInfos"].as_array().unwrap().clone();
+            let contexts = ask("Target.getBrowserContexts")["browserContextIds"].as_array().unwrap().len();
+            (contexts, targets.iter().filter(|t| t["type"] == "page").count())
+        }
+
+        fn settles_at(&self, expected: (usize, usize)) {
+            let end = Instant::now() + Duration::from_secs(5);
+            while self.contexts_and_pages() != expected {
+                assert!(Instant::now() < end, "left {:?}, expected {expected:?}", self.contexts_and_pages());
+            }
+        }
+    }
+
+    fn asks(session: &str, deadline_ms: u64) -> Value {
+        let mut request = json!({"url": "http://127.0.0.1:1/", "deadline_ms": deadline_ms, "shot": "none"});
+        if !session.is_empty() {
+            request["session"] = json!(session);
+        }
+        request
+    }
+
+    #[test]
+    fn a_context_the_browser_makes_too_late_is_disposed_of_and_the_answer_is_in_time() {
+        let stall = Stall::new();
+        for session in ["late", ""] {
+            for (cancelled, deadline_ms, kind) in [(false, 600, "deadline"), (true, 9000, "cancelled")] {
+                stall.signal("-STOP");
+                let start = Instant::now();
+                let reply = stall.engine.run(&asks(session, deadline_ms), &AtomicBool::new(cancelled));
+                let took = start.elapsed();
+                stall.signal("-CONT");
+                assert_eq!(reply["error"]["kind"], kind, "{reply}");
+                assert!(took < Duration::from_millis(1600), "answered after {took:?}: {reply}");
+                stall.settles_at((1, 1));
+            }
+        }
+        assert_eq!(stall.engine.run(&asks("late", 9000), &AtomicBool::new(false))["error"]["kind"], "navigation");
+        stall.settles_at((2, 2));
+    }
+
+    #[test]
+    fn a_page_the_browser_makes_too_late_is_closed_and_the_answer_is_in_time() {
+        let stall = Stall::new();
+        stall.signal("-STOP");
+        let start = Instant::now();
+        stall.engine.park(Duration::ZERO);
+        let reply = stall.engine.run(&asks("warm", 600), &AtomicBool::new(false));
+        let took = start.elapsed();
+        stall.signal("-CONT");
+        assert_eq!(reply["error"]["kind"], "deadline", "{reply}");
+        assert!(took < Duration::from_millis(1600), "answered after {took:?}: {reply}");
+        stall.settles_at((1, 0));
+    }
+
+    #[test]
+    fn a_context_whose_answer_arrived_unread_is_disposed_of() {
+        let stall = Stall::new();
+        let browser = stall.engine.browser().unwrap();
+        let made = browser.wire.post(None, "Target.createBrowserContext", json!({})).unwrap();
+        browser.wire.post(None, "Browser.getVersion", json!({})).unwrap().wait(Duration::from_secs(9)).unwrap();
+        drop(made);
+        stall.settles_at((1, 1));
+    }
+
+    #[test]
+    fn a_browser_that_dies_while_it_makes_a_context_is_reported_at_once() {
+        let stall = Stall::new();
+        stall.signal("-STOP");
+        let reply = std::thread::scope(|s| {
+            let run = s.spawn(|| stall.engine.run(&asks("late", 9000), &AtomicBool::new(false)));
+            while stall.engine.status()["active"] != 1 {}
+            stall.signal("-9");
+            run.join().unwrap()
+        });
+        assert_eq!(reply["error"]["kind"], "browser_crashed", "{reply}");
+        assert_eq!(stall.engine.run(&asks("late", 9000), &AtomicBool::new(false))["error"]["kind"], "navigation");
+        stall.settles_at((1, 1));
     }
 }

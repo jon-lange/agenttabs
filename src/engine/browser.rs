@@ -50,7 +50,10 @@ impl Browser {
         let (wire, child) = Transport::spawn(cmd).map_err(|e| Error::new("browser_start", e))?;
         let b =
             Arc::new(Self { context_requests: AtomicU64::new(1), wire, child: Mutex::new(child), _profile: profile });
-        b.wire.call(None, "Browser.getVersion", json!({})).map_err(|e| Error::new("browser_start", e))?;
+        b.wire
+            .post(None, "Browser.getVersion", json!({}))
+            .and_then(|p| p.wait(Duration::from_secs(12)))
+            .map_err(|e| Error::new("browser_start", e))?;
         Ok(b)
     }
 }

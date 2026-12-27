@@ -107,7 +107,7 @@ pub(super) struct Page {
 
 pub(super) struct Tabs {
     pub(super) browser: Arc<Browser>,
-    pub(super) context: String,
+    pub(super) context: Option<String>,
     pub(super) page: Option<Page>,
     pub(super) unreported: VecDeque<String>,
 }
@@ -117,7 +117,8 @@ impl Drop for Tabs {
         if let Some(p) = &self.page {
             self.browser.wire.untrack(&p.session);
         }
-        let context = json!({"browserContextId": self.context});
+        let Some(context) = self.context.take() else { return };
+        let context = json!({"browserContextId": context});
         let disposing = self.browser.wire.post(None, "Target.disposeBrowserContext", context);
         let _ = disposing.map(|p| p.wait(Duration::from_secs(1)));
     }
@@ -166,7 +167,7 @@ impl Tabs {
     pub(super) fn discard_page(&mut self) {
         if let Some(p) = self.page.take() {
             self.browser.wire.untrack(&p.session);
-            let _ = self.browser.wire.call(None, "Target.closeTarget", json!({"targetId": p.target}));
+            self.browser.wire.undo(&json!({"targetId": p.target}));
         }
     }
 }

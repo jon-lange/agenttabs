@@ -265,13 +265,16 @@ impl Transport {
 
     fn dispatch(&self, mut msg: Value) {
         if let Some(id) = msg["id"].as_u64() {
-            let tx = crate::recover(&self.routes).pending.remove(&id);
-            if let Some(tx) = tx {
+            let mut routes = crate::recover(&self.routes);
+            if let Some(tx) = routes.pending.remove(&id) {
                 let _ = tx.send(match msg.get("error") {
                     Some(e) => Err(e["message"].as_str().unwrap_or("browser error").to_owned()),
                     None if msg["result"].is_object() => Ok(msg["result"].take()),
                     None => Err("missing or invalid browser result".into()),
                 });
+            } else {
+                drop(routes);
+                self.undo(&msg["result"]);
             }
             return;
         }
@@ -356,8 +359,13 @@ impl Transport {
         Ok(pending)
     }
 
-    pub fn call(&self, session: Option<&str>, method: &'static str, params: Value) -> Reply {
-        self.post(session, method, params)?.wait(Duration::from_secs(12))
+    pub fn undo(&self, made: &Value) {
+        for (key, method) in [("browserContextId", "Target.disposeBrowserContext"), ("targetId", "Target.closeTarget")]
+        {
+            if let Some(id) = made[key].as_str() {
+                let _ = self.post(None, method, json!({key: id}));
+            }
+        }
     }
 }
 
@@ -386,6 +394,9 @@ impl Pending<'_> {
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
         crate::recover(&self.wire.routes).pending.remove(&self.id);
+        if let Ok(Ok(unread)) = self.rx.try_recv() {
+            self.wire.undo(&unread);
+        }
     }
 }
 

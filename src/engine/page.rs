@@ -66,19 +66,26 @@ impl Run<'_> {
     }
 
     pub(super) fn command(&self, method: &'static str, params: Value) -> Result<Value> {
-        let p = self.wire().post(Some(&self.page()?.session), method, params).map_err(|e| Error::new("browser", e))?;
+        self.answer(Some(&self.page()?.session), method, params)
+    }
+
+    fn answer(&self, session: Option<&str>, method: &'static str, params: Value) -> Result<Value> {
+        let p = self.wire().post(session, method, params).map_err(|e| Error::new("browser", e))?;
         self.settle(p, self.deadline.end)
     }
 
     pub(super) fn open_tab(&mut self) -> Result<()> {
         let e = |m| Error::new("browser", m);
-        let made = self
-            .wire()
-            .call(None, "Target.createTarget", json!({"url": "about:blank", "browserContextId": self.tabs.context}))
-            .map_err(e)?;
+        if self.tabs.context.is_none() {
+            let made = self.answer(None, "Target.createBrowserContext", json!({"disposeOnDetach": true}))?;
+            self.tabs.context = Some(field(&made, "browserContextId")?);
+        }
+        let blank = json!({"url": "about:blank", "browserContextId": self.tabs.context});
+        let made = self.answer(None, "Target.createTarget", blank)?;
         let target = field(&made, "targetId")?;
-        let got =
-            self.wire().call(None, "Target.attachToTarget", json!({"targetId": target, "flatten": true})).map_err(e)?;
+        let got = self
+            .answer(None, "Target.attachToTarget", json!({"targetId": target, "flatten": true}))
+            .inspect_err(|_| self.wire().undo(&made))?;
         let session = field(&got, "sessionId")?;
         let main_frame_id = &target;
         let state = self.wire().track(&session, main_frame_id);
