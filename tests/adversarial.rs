@@ -16,7 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PATIENCE: Duration = Duration::from_secs(20);
+mod common;
+use common::{PATIENCE, until};
 
 #[derive(Default)]
 struct Log {
@@ -447,10 +448,7 @@ fn group_waits_for_first_target(c: &Ctx) {
     ]);
     let r = thread::scope(|s| {
         let waiting = s.spawn(|| c.then("late", steps));
-        let end = Instant::now() + PATIENCE;
-        while dir.read_dir().unwrap().count() == 1 && !waiting.is_finished() && Instant::now() < end {
-            thread::yield_now();
-        }
+        until("the first picture", || dir.read_dir().unwrap().count() != 1 || waiting.is_finished());
         c.site.release_all_held_requests("late");
         waiting.join().unwrap()
     });
@@ -850,9 +848,7 @@ fn a_click_waits_for_the_reloaded_page(c: &Ctx) {
     fails(&early, "still_loading");
     let reply = thread::scope(|s| {
         let run = s.spawn(|| c.then("hot", json!([click("#b")])));
-        while !busy(&c.engine, "hot") {
-            thread::yield_now();
-        }
+        until("the start of the click", || busy(&c.engine, "hot") || run.is_finished());
         c.site.release_all_held_requests("hot.js");
         run.join().unwrap()
     });
@@ -866,9 +862,7 @@ fn opening_wins_over_a_reload_the_page_starts_itself(c: &Ctx) {
         let run = s.spawn(|| c.open("own-reload", "/hold/next", json!([{"expect": {"css": "h1"}, "text": "Paid"}])));
         c.site.arrived("GET /hold/next");
         c.site.release_all_held_requests("own-reload");
-        while c.site.count("GET /hold/next") < 2 && !run.is_finished() {
-            thread::yield_now();
-        }
+        until("the second request", || c.site.count("GET /hold/next") >= 2 || run.is_finished());
         c.site.release_all_held_requests("next");
         run.join().unwrap()
     });
@@ -880,9 +874,7 @@ fn opening_wins_over_a_reload_the_page_starts_itself(c: &Ctx) {
         let run = s.spawn(|| call(&c.engine, answered));
         c.site.arrived("GET /hold/empty");
         let tried = c.site.count("GET /hit/restless");
-        while c.site.count("GET /hit/restless") < tried + 2 && !run.is_finished() {
-            thread::yield_now();
-        }
+        until("two more reloads", || c.site.count("GET /hit/restless") >= tried + 2 || run.is_finished());
         c.site.release_all_held_requests("empty");
         run.join().unwrap()
     });
@@ -1127,21 +1119,26 @@ impl Daemon {
     }
 
     fn connect(&self) -> UnixStream {
-        let end = Instant::now() + PATIENCE;
-        loop {
-            match UnixStream::connect(self.dir.path().join("run.sock")) {
-                Ok(c) => return c,
-                Err(e) => assert!(Instant::now() < end, "no daemon: {e}"),
-            }
-            thread::yield_now();
-        }
+        let mut conn = None;
+        until("a connection to the daemon", || {
+            conn = UnixStream::connect(self.dir.path().join("run.sock")).ok();
+            conn.is_some()
+        });
+        let conn = conn.unwrap();
+        conn.set_read_timeout(Some(PATIENCE)).unwrap();
+        conn
     }
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        if thread::panicking() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            return;
+        }
         let _ = daemon::ask(&self.connect(), &json!({"op": "stop"}));
-        let _ = self.child.wait();
+        until("the end of the daemon", || self.child.try_wait().unwrap().is_some());
     }
 }
 
@@ -1169,11 +1166,7 @@ fn a_client_that_leaves_takes_only_its_ephemeral_sessions(c: &Ctx) {
     fails(&repeated, "busy");
     assert_eq!(sessions(&watcher), ["kept", "temp", "waiting"]);
     drop(leaver);
-    let end = Instant::now() + PATIENCE;
-    while sessions(&watcher) != ["kept"] {
-        assert!(Instant::now() < end, "still open: {:?}", sessions(&watcher));
-        thread::yield_now();
-    }
+    until("the end of the sessions that left", || sessions(&watcher) == ["kept"]);
     c.site.release_all_held_requests("leave");
     assert_eq!(c.site.count("GET /hit/enabled/leave"), 0);
 }

@@ -10,6 +10,7 @@ refuse() {
 }
 refuse 'A home path is committed. Write the file name or a path inside the repository.' '/(Users|home)/[a-z]' . ':!package-lock.json'
 refuse 'A test sleeps. Wait for the event it needs.' 'thread::sleep' tests ':!tests/ratchets.rs'
+refuse 'A test waits without an end. Use until from tests/common.' 'yield_now|spin_loop|^ *while .*\{\}' tests ':!tests/common'
 refuse 'The browser sandbox and site isolation stay on.' '"--(no-sandbox|disable-site-isolation-trials|disable-web-security)' src
 
 while IFS= read -r -d "" file; do

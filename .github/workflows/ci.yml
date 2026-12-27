@@ -32,6 +32,7 @@ jobs:
       - run: scripts/chromium.sh
         id: browser
       - run: scripts/check.sh
+        timeout-minutes: 7
       - name: Ten clients
         if: "!cancelled() && steps.browser.outcome == 'success'"
         run: cargo run --release --example swarm

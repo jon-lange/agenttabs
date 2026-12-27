@@ -7,6 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod common;
+use common::{PATIENCE, until};
+
 struct Daemon(Child, tempfile::TempDir);
 
 impl Daemon {
@@ -16,6 +19,9 @@ impl Daemon {
     }
     fn client(&self) -> Client {
         connected(self.1.path())
+    }
+    fn left(&mut self) {
+        until("the end of the daemon", || self.0.try_wait().unwrap().is_some());
     }
 }
 
@@ -30,22 +36,27 @@ fn launch(dir: &Path) -> Child {
 }
 
 fn connected(dir: &Path) -> Client {
-    let end = Instant::now() + Duration::from_secs(10);
-    loop {
-        match UnixStream::connect(dir.join("run.sock")) {
-            Ok(s) => return Client(BufReader::new(s)),
-            Err(e) if Instant::now() > end => panic!("{e}"),
-            Err(_) => std::thread::yield_now(),
-        }
-    }
+    let mut conn = None;
+    until("a connection to the daemon", || {
+        conn = UnixStream::connect(dir.join("run.sock")).ok();
+        conn.is_some()
+    });
+    let conn = conn.unwrap();
+    conn.set_read_timeout(Some(PATIENCE)).unwrap();
+    Client(BufReader::new(conn))
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+            return;
+        }
         if self.0.try_wait().unwrap().is_none() {
             self.client().ask(json!({"op": "stop"}));
         }
-        self.0.wait().unwrap();
+        self.left();
     }
 }
 
@@ -94,7 +105,7 @@ fn closing_a_session_stops_its_run_and_leaves_a_new_one_of_that_name_alone() {
     let mut a = d.client();
     a.ask(sees("app", &url));
     a.send(json!({"id": 2, "session": "app", "deadline_ms": 60000, "steps": [{"expect": {"css": "#never"}}]}));
-    while d.client().ask(json!({"op": "status"}))["active"] != 1 {}
+    until("the start of the check", || d.client().ask(json!({"op": "status"}))["active"] == 1);
     let start = Instant::now();
     a.send(json!({"id": 3, "op": "close", "session": "app"}));
     let replies = [a.reply(), a.reply()];
@@ -247,7 +258,7 @@ fn signaling_page(body: &'static str) -> (String, std::sync::mpsc::Receiver<std:
         for mut c in server.incoming().flatten() {
             let mut lines = BufReader::new(&c).lines();
             let Some(Ok(line)) = lines.next() else { continue };
-            while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+            lines.by_ref().map_while(Result::ok).take_while(|l| !l.is_empty()).for_each(drop);
             if line.starts_with("GET /signal ") {
                 if tx.send(c).is_err() {
                     break;
@@ -299,7 +310,7 @@ fn replay_daemon_loss_after_click_leaves_no_pass_or_retry() {
     let child = d.cli(&["test", "one", "two", "--jobs", "1", "--junit", "ci.xml"]).spawn().unwrap();
     let _signal = signals.recv_timeout(Duration::from_secs(6)).unwrap();
     d.client().ask(json!({"op":"stop"}));
-    d.0.wait().unwrap();
+    d.left();
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     let stdout = String::from_utf8(out.stdout).unwrap();
@@ -538,7 +549,7 @@ fn a_stopped_daemon_takes_the_unnamed_pages_with_it() {
     a.send(once(1, &url, never()));
     let held = opened(&signals);
     d.client().ask(json!({"op": "stop"}));
-    d.0.wait().unwrap();
+    d.left();
     given_back(held);
     assert_eq!(std::fs::read_dir(d.1.path().join("profiles")).unwrap().count(), 0);
 }
@@ -620,7 +631,7 @@ fn a_restarted_daemon_keeps_the_pictures_already_answered() {
     let unnamed = shot(a.ask(once(1, &url, json!([{"expect": {"css": "p"}}]))));
     assert_eq!(a.ask(json!({"op": "stop"}))["ok"], true);
     let mut d = first;
-    d.0.wait().unwrap();
+    d.left();
     let before = std::fs::read(&unnamed).unwrap();
     d.0 = launch(d.1.path());
     let next = shot(d.client().ask(once(1, &url, json!([{"expect": {"css": "p"}}]))));
@@ -692,11 +703,7 @@ fn meets_a_leaving_daemon(idle: Duration, leave: impl FnOnce(&Path)) {
     drop(a);
     assert!(signal("-STOP", &browser));
     leave(dir.path());
-    let end = Instant::now() + Duration::from_secs(20);
-    while dir.path().join("run.sock").exists() {
-        assert!(Instant::now() < end, "the daemon never left");
-        std::thread::yield_now();
-    }
+    until("the end of the old socket", || !dir.path().join("run.sock").exists());
     assert_eq!(command(dir.path(), &["status"])["running"], false);
     assert!(signal("-0", &browser), "the old browser was gone before the next command");
     let reply = command(dir.path(), &check);
@@ -761,11 +768,9 @@ fn a_stopping_daemon_starts_no_new_work() {
     let browser = a.ask(json!({"op": "status"}))["browser_pid"].clone();
     assert!(signal("-STOP", &browser));
     d.client().ask(json!({"op": "stop"}));
-    while d.1.path().join("run.sock").exists() {
-        std::thread::yield_now();
-    }
+    until("the end of the old socket", || !d.1.path().join("run.sock").exists());
     let refused = a.ask(once(2, &url, json!([{"read": {"css": "p"}}])));
-    d.0.wait().unwrap();
+    d.left();
     assert_eq!(refused["error"]["kind"], "stopping", "{refused}");
     assert!(refused["error"]["message"].as_str().unwrap().contains("nothing was done"), "{refused}");
 }
@@ -799,7 +804,7 @@ fn a_large_step_on_a_stalled_browser_holds_nobody_back_and_costs_no_session() {
     assert!(signal("-STOP", &browser));
     let start = Instant::now();
     a.send(expects("large", &"x".repeat(20_000)));
-    while b.ask(json!({"op": "status"}))["active"] != 1 {}
+    until("the start of the large step", || b.ask(json!({"op": "status"}))["active"] == 1);
     b.send(expects("small", "here"));
     let kinds = [b.reply(), a.reply()].map(|r| r["error"]["kind"].clone());
     let took = start.elapsed();
@@ -822,7 +827,7 @@ fn a_run_that_reaches_a_daemon_without_a_browser_as_it_stops_is_answered() {
         let _ = writeln!(a.0.get_mut(), "{}", once(1, &url, json!([{"read": {"css": "p"}}])));
         let mut said = String::new();
         let _ = a.0.read_line(&mut said);
-        d.0.wait().unwrap();
+        d.left();
         let reply: Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("round {round}: no answer, {said:?}"));
         assert!(
             ["stopping", "cancelled"].iter().any(|k| reply["error"]["kind"] == *k) || reply["ok"] == true,
@@ -860,12 +865,11 @@ fn a_daemon_that_waits_for_its_turn_leaves_with_the_command_that_started_it() {
     owned.lock().unwrap();
     let startup = std::fs::File::create(dir.path().join("startup.lock")).unwrap();
     let waits = |expected: bool| {
-        let end = Instant::now() + Duration::from_secs(5);
-        while startup.try_lock().is_err() != expected {
+        until(&format!("a daemon that waits: {expected}"), || {
+            let waits = startup.try_lock().is_err();
             let _ = startup.unlock();
-            assert!(Instant::now() < end, "a daemon waits: {}, expected {expected}", !expected);
-            std::thread::yield_now();
-        }
+            waits == expected
+        });
     };
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_agenttabs"));
     let mut gives_up =
