@@ -830,3 +830,48 @@ fn a_run_that_reaches_a_daemon_without_a_browser_as_it_stops_is_answered() {
         );
     }
 }
+
+#[test]
+fn a_command_starts_another_daemon_when_the_one_it_found_was_stopped_too() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let owned = std::fs::File::create(dir.path().join("lock")).unwrap();
+    owned.lock().unwrap();
+    let leaving = std::os::unix::net::UnixListener::bind(dir.path().join("run.sock")).unwrap();
+    let old = std::thread::spawn(move || {
+        for answers in [false, true, false] {
+            let mut conn = Client(BufReader::new(leaving.accept().unwrap().0));
+            assert_eq!(conn.reply()["op"], "hello");
+            if answers {
+                conn.send(json!({"ok": true}));
+            }
+        }
+        drop((leaving, owned));
+    });
+    let reply = command(dir.path(), &["run", "--url", &page("<p>here"), "expect", "p", "here"]);
+    command(dir.path(), &["stop"]);
+    old.join().unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn a_daemon_that_waits_for_its_turn_leaves_with_the_command_that_started_it() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let owned = std::fs::File::create(dir.path().join("lock")).unwrap();
+    owned.lock().unwrap();
+    let startup = std::fs::File::create(dir.path().join("startup.lock")).unwrap();
+    let waits = |expected: bool| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while startup.try_lock().is_err() != expected {
+            let _ = startup.unlock();
+            assert!(Instant::now() < end, "a daemon waits: {}, expected {expected}", !expected);
+            std::thread::yield_now();
+        }
+    };
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agenttabs"));
+    let mut gives_up =
+        cmd.env("AGENTTABS_DIR", dir.path()).args(["run", "--url", "http://127.0.0.1:1/"]).spawn().unwrap();
+    waits(true);
+    gives_up.kill().unwrap();
+    gives_up.wait().unwrap();
+    waits(false);
+}

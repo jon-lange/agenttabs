@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     env, fs,
     io::{BufRead, BufReader, Read, Write},
-    os::fd::OwnedFd,
+    os::fd::{AsFd, OwnedFd},
     os::unix::{
         fs::{DirBuilderExt, PermissionsExt},
         net::{UnixListener, UnixStream},
@@ -68,21 +68,40 @@ pub fn find_browser() -> Result<PathBuf> {
     found.into_iter().find(executable).ok_or_else(missing)
 }
 
+fn starter() -> Option<fs::File> {
+    env::var_os("AGENTTABS_NOTIFY_READY")?;
+    std::io::stdout().as_fd().try_clone_to_owned().ok().map(fs::File::from)
+}
+
+fn tell_the_starter() -> std::io::Result<()> {
+    starter().map_or(Ok(()), |mut s| s.write_all(b"R"))
+}
+
 pub fn serve(dir: &Path, idle_exit: Duration, idle_session: Duration) -> Result<()> {
     let release_after = env::var("AGENTTABS_PARK_S").ok().and_then(|n| n.parse().ok()).map(Duration::from_secs);
     let check_every = release_after.map_or(Duration::from_secs(5), |t| t / 4);
     fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     let startup = fs::File::create(dir.join("startup.lock"))?;
+    let waiting = Arc::new(AtomicBool::new(true));
+    let still_waiting = waiting.clone();
+    thread::spawn(move || {
+        let gave_up = starter().is_some_and(|mut s| matches!(s.read(&mut [0]), Ok(0)));
+        if gave_up && still_waiting.swap(false, Ordering::Relaxed) {
+            std::process::exit(3);
+        }
+    });
     startup.lock()?;
     let directory_lock = fs::File::create(dir.join("lock"))?;
     let socket = dir.join("run.sock");
     if directory_lock.try_lock().is_err() {
         if greeted(&socket).is_ok() {
+            tell_the_starter()?;
             return Err(Error::new("already_running", "another agenttabs daemon owns this directory"));
         }
         directory_lock.lock()?;
     }
+    waiting.store(false, Ordering::Relaxed);
     let _ = fs::remove_file(&socket);
     let active = env::var("AGENTTABS_ACTIVE")
         .ok()
@@ -93,10 +112,7 @@ pub fn serve(dir: &Path, idle_exit: Duration, idle_session: Duration) -> Result<
     let listener = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     drop(startup);
-    if env::var_os("AGENTTABS_NOTIFY_READY").is_some() {
-        std::io::stdout().write_all(b"R")?;
-        std::io::stdout().flush()?;
-    }
+    tell_the_starter()?;
     let (clients, stop) = (Arc::new(Mutex::new((0usize, Instant::now()))), Arc::new(AtomicBool::new(false)));
     let watch = {
         let (engine, clients, stop, socket) = (engine.clone(), clients.clone(), stop.clone(), socket.clone());
@@ -284,14 +300,28 @@ pub fn greeted(socket: &Path) -> Result<UnixStream> {
 
 pub fn connect(dir: &Path) -> Result<UnixStream> {
     let socket = dir.join("run.sock");
-    if let Ok(c) = greeted(&socket) {
-        return Ok(c);
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut started = Ok(());
+    loop {
+        let refused = match greeted(&socket) {
+            Ok(c) => return Ok(c),
+            Err(e) => started.err().or_else(|| (Instant::now() >= end).then_some(e)),
+        };
+        if let Some(Error { message, .. }) = refused {
+            let log = dir.join("daemon.log");
+            return Err(Error::new("daemon", format!("the daemon did not start ({message}); see {}", log.display())));
+        }
+        find_browser()?;
+        started = start(dir, end);
     }
-    find_browser()?;
+}
+
+fn start(dir: &Path, end: Instant) -> Result<()> {
     fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let log = fs::File::create(dir.join("daemon.log"))?;
     let (mut ready, notify) = UnixStream::pair()?;
-    ready.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let left = end.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+    ready.set_read_timeout(Some(left))?;
     Command::new(env::current_exe()?)
         .arg("daemon")
         .env("AGENTTABS_DIR", dir)
@@ -301,12 +331,10 @@ pub fn connect(dir: &Path) -> Result<UnixStream> {
         .stderr(log)
         .process_group(0)
         .spawn()?;
-    let mut signal = [0];
-    let notified = ready.read(&mut signal);
-    greeted(&socket).map_err(|e| {
-        let reason = notified.err().map_or(e, Error::from).message;
-        Error::new("daemon", format!("the daemon did not start ({reason}); see {}", dir.join("daemon.log").display()))
-    })
+    match ready.read(&mut [0])? {
+        0 => Err(Error::new("daemon", "it ended before it was ready")),
+        _ => Ok(()),
+    }
 }
 
 pub fn ask(conn: &UnixStream, req: &Value) -> Result<Value> {
