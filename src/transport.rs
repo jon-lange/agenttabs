@@ -21,6 +21,7 @@ pub const BINDING: &str = "__atEvent";
 
 #[derive(Default)]
 pub struct Tab {
+    pub history: crate::change::History,
     pub main_frame: String,
     pub url: String,
     pub context: Option<String>,
@@ -94,6 +95,9 @@ fn text(v: &Value) -> String {
 }
 
 fn apply(tab: &mut Tab, method: &str, p: &Value) -> Option<(&'static str, Value)> {
+    if method.starts_with("Network.") {
+        tab.history.event(method, p, &tab.main_frame);
+    }
     match method {
         "Runtime.executionContextCreated" => {
             let c = &p["context"];

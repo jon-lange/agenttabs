@@ -119,7 +119,10 @@ impl Run<'_> {
             let slice = (Instant::now() + CANCELLATION_INTERVAL).min(self.deadline.end);
             let seen = page.state.wait(slice, |t| t.dead.clone().map(Err).or(t.arrived(loader).then_some(Ok(()))));
             match seen {
-                Some(Ok(())) => return Ok(()),
+                Some(Ok(())) => {
+                    page.state.lock().history.reloaded = false;
+                    return Ok(());
+                }
                 Some(Err(d)) => return Err(Error::new("page_crashed", d)),
                 None if self.stopped() => return Err(cancelled()),
                 None if self.left().is_zero() => {

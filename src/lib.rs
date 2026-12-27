@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+pub mod change;
 pub mod daemon;
 mod engine;
 mod private;

@@ -33,11 +33,14 @@ fn validate(req: &Value) -> Result<()> {
     let bad = |m: String| Err(Error::new("bad_request", m));
     if let Some(k) = req.as_object().and_then(|o| {
         o.keys().find(|k| {
-            !["id", "op", "session", "url", "build", "steps", "deadline_ms", "shot", "view", "ephemeral"]
+            !["id", "op", "session", "url", "build", "changed", "steps", "deadline_ms", "shot", "view", "ephemeral"]
                 .contains(&k.as_str())
         })
     }) {
         return bad(format!("unknown field {k}"));
+    }
+    if req.get("changed").is_some() && req.get("url").is_some() {
+        return bad("--changed requires an already open page, omit --url".into());
     }
     if let Some(u) = req.get("url")
         && !u.as_str().is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"))
