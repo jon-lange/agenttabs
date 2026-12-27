@@ -10,7 +10,7 @@ use std::{
 };
 const WIDTH: f64 = 1280.;
 const HEIGHT: f64 = 720.;
-const KEEP_SHOTS: usize = 20;
+const KEEP_PREVIOUS_SHOTS: usize = 20;
 impl Run<'_> {
     fn unmet(&self, step: &Value, shot: &str, mut e: Error) -> Error {
         if let Some(w) = e.detail.as_object_mut() {
@@ -61,13 +61,13 @@ impl Run<'_> {
                     break;
                 }
                 let mut result = observation(m, &img, origin);
-                if seen.len() > 1 {
+                if shot != "failure" && seen.len() > 1 {
                     let (x, y, w, h) = frame(&m["rect"]);
                     result["crop"] = json!([x - origin.0, y - origin.1, w, h]);
                 }
                 results.push(result);
             }
-            if !results.is_empty() {
+            if shot != "failure" && !results.is_empty() {
                 let path = json!(self.save(&png)?);
                 for result in &mut results {
                     result["shot"] = path.clone();
@@ -124,7 +124,9 @@ impl Run<'_> {
                 .with("shot", json!(self.save(&png)?)));
             }
             let mut out = observation(&seen, &img, origin);
-            out["shot"] = json!(self.save(&png)?);
+            if shot != "failure" {
+                out["shot"] = json!(self.save(&png)?);
+            }
             if let Some(path) = step["golden"].as_str() {
                 out["golden"] = self.golden(Path::new(path), step["update_golden"] == true, &img)?;
             }
@@ -174,18 +176,21 @@ impl Run<'_> {
         Ok((png, origin))
     }
 
+    pub(super) fn trim_previous_shots(&self) -> Result<()> {
+        let mut shots = self.slot.shots.lock()?;
+        let excess = shots.len().saturating_sub(KEEP_PREVIOUS_SHOTS);
+        for old in shots.drain(..excess) {
+            let _ = fs::remove_file(old);
+        }
+        Ok(())
+    }
+
     pub(super) fn save(&self, png: &[u8]) -> Result<PathBuf> {
         let dir = self.engine.shot_dir(self.name, self.slot);
         crate::private::create_dir_all(&dir)?;
         let path = dir.join(format!("{}.png", self.engine.tokens.fetch_add(1, Ordering::Relaxed)));
         crate::private::write(&path, png)?;
-        let mut shots = self.slot.shots.lock()?;
-        shots.push_back(path.clone());
-        if shots.len() > KEEP_SHOTS
-            && let Some(old) = shots.pop_front()
-        {
-            let _ = fs::remove_file(old);
-        }
+        self.slot.shots.lock()?.push_back(path.clone());
         Ok(path)
     }
 }

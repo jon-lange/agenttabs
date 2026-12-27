@@ -8,7 +8,7 @@ agenttabs run -s SESSION [options] STEP...   open, act and verify in one call
   --url URL          open this page first
   --build ID         require <meta name=build content=ID> on screen before acting
   --deadline MS      for the whole call, queue included (default 10000)
-  --shot region|view|none   evidence for each expect (default region)
+  --shot region|view|failure|none   evidence for each expect (default region)
   --view             also return controls, text and references
   --save FILE        keep the passing steps as a test
  steps:  fill LOCATOR TEXT | click LOCATOR | press KEY | read LOCATOR
@@ -20,7 +20,7 @@ agenttabs rpc                         JSON lines on stdin and stdout, for long-l
 
  locators: 'role=button[Save]'  'label=Name'  'text=Saved'  'ref=ab12c-3'  '#any .css'
  AGENTTABS_PARK_S=N   put a page away after N idle seconds to save memory; it must then be opened again
- exit codes: 0 passed, 1 failed, 2 wrong usage, 3 no browser or daemon";
+ exit codes: 0 passed, 1 failed, 2 wrong usage, 3 browser, daemon or save error";
 
 fn usage(m: impl Into<String>) -> Error {
     Error::new("usage", m)
@@ -105,12 +105,16 @@ fn main_inner() -> Result<bool> {
             if cmd == "see" {
                 req["view"] = json!(true);
             }
-            let reply = daemon::ask(&daemon::connect(&dir)?, &req)?;
-            let ok = show(&reply);
-            if let (true, Some(path)) = (ok, save) {
-                suite::save_with_evidence(&req, &reply, Path::new(&path))?;
+            let mut reply = daemon::ask(&daemon::connect(&dir)?, &req)?;
+            if reply["ok"] == true
+                && let Some(path) = save
+                && let Err(e) = suite::save_with_evidence(&req, &reply, Path::new(&path))
+            {
+                reply["save_error"] = json!(e.message);
+                show(&reply);
+                return Err(e);
             }
-            Ok(ok)
+            Ok(show(&reply))
         }
         "test" => suite::run(&dir, rest),
         "close" | "status" | "stop" => {

@@ -45,9 +45,9 @@ fn validate(req: &Value) -> Result<()> {
         return bad("url must be http or https".into());
     }
     if let Some(s) = req.get("shot")
-        && !matches!(s.as_str(), Some("region" | "view" | "none"))
+        && !matches!(s.as_str(), Some("region" | "view" | "failure" | "none"))
     {
-        return bad("shot is region, view or none".into());
+        return bad("shot is region, view, failure or none".into());
     }
     let steps = match req.get("steps") {
         None => return Ok(()),
@@ -305,6 +305,7 @@ impl Engine {
             tabs: guard.as_mut().ok_or_else(|| Error::new("browser", "missing browser context"))?,
             deadline,
         };
+        run.trim_previous_shots()?;
         let result = run.all(req, reply).map_err(|mut e| {
             if matches!(e.kind.as_str(), "browser" | "page_crashed") && run.tabs.browser.wire.closed() {
                 e.kind = "browser_crashed".into();
@@ -321,14 +322,11 @@ impl Engine {
         }
         if let Err(error) = &result {
             run.explain(req, reply);
-            if req["ephemeral"] == true
-                && req["shot"] != "none"
-                && error.detail.get("shot").is_none()
-                && !run.stopped()
-                && let Ok((png, _)) = run.capture(None)
-                && let Ok(path) = run.save(&png)
-            {
-                reply["shot"] = json!(path);
+            if req["shot"] != "none" && error.detail.get("shot").is_none() && !run.stopped() {
+                match run.capture(None).and_then(|(png, _)| run.save(&png)) {
+                    Ok(path) => reply["shot"] = json!(path),
+                    Err(e) => reply["evidence_error"] = json!(e.message),
+                }
             }
         }
         result

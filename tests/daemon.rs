@@ -335,3 +335,79 @@ fn replay_resaving_without_pictures_does_not_reuse_old_evidence() {
     assert_eq!(rows[0]["outcome"], "failed");
     assert!(rows[0]["error"]["saved"].is_null());
 }
+
+#[test]
+fn saving_more_than_twenty_pictures_keeps_them_all() {
+    let d = Daemon::start();
+    let mut cmd = d.cli(&["run", "-s", "many", "--url", &page("<p>here"), "--save", "many.json"]);
+    for _ in 0..21 {
+        cmd.args(["expect", "p", "here", "read", "p"]);
+    }
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    for i in 0..21 {
+        assert!(std::fs::read(d.1.path().join(format!("many.json.{}.png", 2 * i))).unwrap().starts_with(b"\x89PNG"));
+    }
+}
+
+#[test]
+fn a_failed_save_is_in_the_reply() {
+    let d = Daemon::start();
+    let out = d
+        .cli(&["run", "-s", "save", "--url", &page("<p>here"), "--save", "missing/test.json", "read", "p"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["steps"][0]["read"], "here");
+    assert!(reply["save_error"].is_string(), "{reply}");
+}
+
+#[test]
+fn replay_failure_says_what_was_seen() {
+    let d = Daemon::start();
+    d.fixture("wrong", &page("<p>left &amp; right"), json!([{"expect":{"css":"p"},"text":"<wrong>"}]));
+    let row = &d.replay(&["wrong", "--junit", "ci.xml"], false)[0];
+    let error = &row["error"];
+    assert_eq!(error["observed"], "left & right");
+    assert_eq!(error["expected"], "<wrong>");
+    assert_eq!(error["step"], 0);
+    assert!(error.get("action").is_none() && row.get("view").is_none());
+    assert!(row.to_string().len() < 4096);
+    let xml = std::fs::read_to_string(d.1.path().join("ci.xml")).unwrap();
+    assert!(xml.contains("left &amp; right") && xml.contains("&lt;wrong&gt;"));
+}
+
+fn private_fill_failure(target: &str, later: Option<Value>) {
+    let d = Daemon::start();
+    let url = page("<input><p>here");
+    let secret = "planted-fill-marker";
+    let mut steps = vec![json!({"fill":{"css":target},"value":secret})];
+    steps.extend(later);
+    let reply = d.client().ask(json!({"session":"private","url":url,"steps":steps,"deadline_ms":3000}));
+    d.fixture("private", &url, json!(steps));
+    let row = &d.replay(&["private", "--junit", "ci.xml"], false)[0];
+    let xml = std::fs::read_to_string(d.1.path().join("ci.xml")).unwrap();
+    for result in [&reply, row] {
+        assert_eq!(result["error"]["step"], steps.len() - 1);
+        assert!(!result.to_string().contains(secret));
+    }
+    assert!(row["error"].get("action").is_none());
+    assert!(!xml.contains(secret));
+}
+
+#[test]
+fn private_at_fill() {
+    private_fill_failure("p", None);
+}
+
+#[test]
+fn private_at_click() {
+    private_fill_failure("input", Some(json!({"click":{"css":"#missing"}})));
+}
+
+#[test]
+fn private_at_expect() {
+    private_fill_failure("input", Some(json!({"expect":{"css":"p"},"text":"wrong"})));
+}

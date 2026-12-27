@@ -160,6 +160,7 @@ impl Suite<'_> {
         if fields.contains_key("op") || fields.contains_key("build") {
             return Err(Error::new("bad_test", "invalid saved test"));
         }
+        fields.entry("shot").or_insert_with(|| json!("failure"));
         req["session"] = json!(format!("test-{}-{i}", std::process::id()));
         req["ephemeral"] = json!(true);
         if let Some(url) = self.url {
@@ -201,7 +202,17 @@ impl Suite<'_> {
             }
             _ => "could-not-run",
         };
-        let mut row = problem(outcome, &Error::new(kind, err["message"].as_str().unwrap_or("invalid daemon reply")));
+        let mut row = json!({"ok":false,"outcome":outcome,"error":err});
+        if let Some(detail) = row["error"].as_object_mut() {
+            detail.remove("action");
+            detail.remove("shot");
+            detail.remove("diff");
+            for key in ["problems", "evidence_error"] {
+                if let Some(value) = reply.get(key) {
+                    detail.insert(key.into(), value.clone());
+                }
+            }
+        }
         let saved_step = err["step"].as_u64().filter(|i| pictures.as_array().is_some_and(|p| p.contains(&json!(i))));
         if let Some(shot) = err["shot"].as_str().or(reply["shot"].as_str())
             && let Err(e) = self.evidence(path, saved_step, shot, &mut row["error"])

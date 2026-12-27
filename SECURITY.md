@@ -21,6 +21,8 @@ and temporary pictures under `shots/`. The next daemon startup attempts to
 clear leftover profiles and shots.
 
 Saved tests can contain form values. Their pictures sit beside the test.
+Failure rows and JUnit reports can contain observed page text, including
+values the page displays after a fill. Screenshots can show those values too.
 Failure pictures persist under `results/` in the daemon directory, or in
 `agenttabs-results/` beside the JUnit report. AgentTabs creates private profile
 and failure directories (0700) and writes saved tests, PNGs and JUnit files

@@ -471,6 +471,54 @@ fn group_respects_evidence_modes(c: &Ctx) {
     let frame = c.open("framed", "/frame?plain", json!([expect("#in", "Inside"), expect("#t", "Payment saved")]));
     ok(&frame);
     assert_ne!(frame["steps"][0]["shot"], frame["steps"][1]["shot"]);
+    let shots = Path::new(r["steps"][0]["shot"].as_str().unwrap()).parent().unwrap();
+    let count = || shots.read_dir().unwrap().count();
+    let before = count();
+    for steps in [json!([a]), json!([a, b])] {
+        let pass = call(&c.engine, json!({"session":"modes","steps":steps,"shot":"failure"}));
+        ok(&pass);
+        for step in pass["steps"].as_array().unwrap() {
+            assert_eq!(step["checked"], "visual");
+            assert!(step.get("shot").is_none());
+        }
+        assert_eq!(count(), before);
+    }
+    let clipped = call(
+        &c.engine,
+        json!({"session":"modes","url":c.site.url("/text?clip=bad"),
+        "steps":[expect("#t","Payment saved")],"shot":"failure","deadline_ms":3000}),
+    );
+    fails(&clipped, "clipped");
+    assert!(std::fs::read(clipped["error"]["shot"].as_str().unwrap()).unwrap().starts_with(b"\x89PNG"));
+}
+
+fn missing_target(blocked: bool) -> Value {
+    let dir = scratch();
+    let engine = engine(dir.path());
+    if blocked {
+        std::fs::write(dir.path().join("shots"), []).unwrap();
+    }
+    let reply = call(
+        &engine,
+        json!({"session":"missing","url":Site::start().url("/group"),
+        "steps":[expect("#absent","absent")],"deadline_ms":3000}),
+    );
+    fails(&reply, "not_found");
+    if !blocked {
+        assert!(std::fs::read(reply["shot"].as_str().unwrap()).unwrap().starts_with(b"\x89PNG"));
+    }
+    engine.shutdown();
+    reply
+}
+
+#[test]
+fn a_missing_target_returns_a_picture() {
+    missing_target(false);
+}
+
+#[test]
+fn a_missing_target_reports_an_unwritable_picture_folder() {
+    assert!(missing_target(true)["evidence_error"].is_string());
 }
 
 fn stale_ref_after_navigation(c: &Ctx) {

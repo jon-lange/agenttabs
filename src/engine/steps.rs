@@ -45,7 +45,8 @@ impl Run<'_> {
                 }
                 Err(e) => {
                     reply["steps"] = json!(steps);
-                    return Err(e.with("step", json!(i)).with("action", step.clone()));
+                    let action = if let Some(loc) = step.get("fill") { json!({"fill":loc}) } else { step.clone() };
+                    return Err(e.with("step", json!(i)).with("action", action));
                 }
             }
         }
@@ -77,8 +78,15 @@ impl Run<'_> {
         }
         self.deadline.end = Instant::now() + Duration::from_millis(1500);
         if (req["steps"].as_array().is_some_and(|s| !s.is_empty()) || req.get("build").is_some())
-            && let Ok(v) = self.view()
+            && let Ok(mut v) = self.view()
         {
+            if req["steps"].as_array().is_some_and(|steps| steps.iter().any(|s| s.get("fill").is_some()))
+                && let Some(controls) = v["controls"].as_array_mut()
+            {
+                for control in controls.iter_mut().filter_map(Value::as_object_mut) {
+                    control.remove("value");
+                }
+            }
             reply["view"] = v;
         }
     }
