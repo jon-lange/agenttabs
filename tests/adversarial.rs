@@ -99,9 +99,10 @@ fn answer(mut conn: TcpStream, log: &Log) {
         let _open = log.opened.wait_timeout_while(open, PATIENCE, |o| !o.contains(path)).unwrap();
     }
     let (status, body) = page(path, query);
+    let kind = if path.ends_with(".svg") { "image/svg+xml" } else { "text/html; charset=utf-8" };
     let _ = write!(
         conn,
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
 }
@@ -112,6 +113,15 @@ const HEAD: &str = "<!doctype html><meta charset=utf-8><body style='margin:20px;
 fn page(path: &str, query: &str) -> (&'static str, String) {
     if path == "/hold/hot.js" {
         return ("200 OK", "b.onclick=()=>hit('hot')".into());
+    }
+    if path.ends_with(".svg") {
+        let colour = if path.starts_with("/hold/") { "#00f" } else { "#f00" };
+        return (
+            "200 OK",
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='60'><rect width='200' height='60' fill='{colour}'/></svg>"
+            ),
+        );
     }
     let body = match path {
         "/favicon.ico" => String::new(),
@@ -147,6 +157,8 @@ fn page(path: &str, query: &str) -> (&'static str, String) {
         "/catcher" => "<p id=t>Payment saved</p><button id=b onclick=\"hit('catcher')\">Under</button><div style=position:fixed;inset:0></div>".into(),
         "/press" => press(query),
         "/hot" => RELOAD_WITH_HELD_HANDLER.into(),
+        "/unseen" => UNSEEN.replace("KIND", query),
+        "/picture" => PICTURE.replace("KIND", query),
         "/restless" => "<script>setInterval(()=>{location.href='/hold/never';fetch('/hit/restless')},20)</script>".into(),
         "/own-reload" => "<button id=b>Arm</button><script>if(!sessionStorage.again){sessionStorage.again=1;fetch('/hold/own-reload').then(()=>location.reload())}</script>".into(),
         "/mine" => format!("<h1 id=h>page {query}</h1>"),
@@ -167,6 +179,17 @@ fn page(path: &str, query: &str) -> (&'static str, String) {
     };
     (status, format!("{HEAD}{body}"))
 }
+
+const UNSEEN: &str = "<style>#t{width:200px;height:60px;overflow:hidden}#t img{display:block;width:200px;height:60px}.hidden img{visibility:hidden}
+.clear img{opacity:0}#t.zero img{width:0;height:0}.clipped img{transform:translateX(210px)}.prefix{background:url(/hold/prefix.svg)}</style>
+<button id=b>Swap</button><div id=t class=KIND></div><script>if('KIND'!=='prefix')t.innerHTML='<img src=/red.svg>';
+b.onclick=()=>{if('KIND'==='prefix')(window.kept=new Image()).src='/hold/pre';else t.firstChild.src='/hold/unseen.svg'}</script>";
+
+const PICTURE: &str = "<style>#t{width:200px;height:60px}#t img{display:block}#t.old{background:url(/red.svg)}#t.new{background:url(/hold/background.svg)}
+#t.mark::before{content:url(/hold/mark.svg)}</style><button id=b>Swap</button><p id=p>Saved</p><div id=t></div><p id=far style=margin-top:200px>Far</p><script>
+const kind='KIND';if(kind==='image')t.innerHTML='<img src=/red.svg>';if(kind==='background')t.className='old';
+b.onclick=()=>{if(kind==='image')t.firstChild.src='/hold/image.svg';if(kind==='background')t.className='new';
+if(kind==='mark')t.className='mark';if(kind==='unsized')t.innerHTML='<img src=/hold/unsized.svg>';if(kind==='first')t.innerHTML='<img src=/hold/first.svg width=200 height=60>'}</script>";
 
 const LIST: &str = "<ul id=l><li><span>alpha</span> <button>Delete</button></li><li><span>beta</span> <button>Delete</button></li></ul>
 <button id=sort>Sort</button><p id=done></p><script>
@@ -378,6 +401,15 @@ fn fails(reply: &Value, kind: &str) {
     assert_eq!((reply["ok"].as_bool(), reply["error"]["kind"].as_str()), (Some(false), Some(kind)), "{reply:#}");
 }
 
+fn pixels(path: &Path) -> ((u32, u32), Vec<u8>) {
+    let mut png = png::Decoder::new(BufReader::new(std::fs::File::open(path).unwrap())).read_info().unwrap();
+    let channels = png.info().color_type.samples();
+    let mut data = vec![0; png.output_buffer_size().unwrap()];
+    png.next_frame(&mut data).unwrap();
+    let rgb: Vec<_> = data.chunks_exact(channels).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    ((png.info().width, png.info().height), rgb)
+}
+
 fn click(css: &str) -> Value {
     json!({"click": {"css": css}})
 }
@@ -452,14 +484,6 @@ fn group_evidence_and_order(c: &Ctx) {
     assert_ne!(done[0]["shot"], done[3]["shot"]);
     let dir = scratch();
     agenttabs::suite::save_with_evidence(&json!({"steps":steps}), &r, &dir.path().join("saved")).unwrap();
-    let pixels = |path: &Path| {
-        let mut png = png::Decoder::new(BufReader::new(std::fs::File::open(path).unwrap())).read_info().unwrap();
-        let channels = png.info().color_type.samples();
-        let mut data = vec![0; png.output_buffer_size().unwrap()];
-        png.next_frame(&mut data).unwrap();
-        let rgb: Vec<_> = data.chunks_exact(channels).flat_map(|p| [p[0], p[1], p[2]]).collect();
-        ((png.info().width, png.info().height), rgb)
-    };
     for (i, step) in [(0, &a), (1, &b), (3, &a), (4, &b)] {
         let alone = c.then("order", json!([step]));
         ok(&alone);
@@ -866,6 +890,43 @@ fn opening_wins_over_a_reload_the_page_starts_itself(c: &Ctx) {
     assert_eq!(c.site.count("GET /hold/empty"), 1);
 }
 
+fn a_picture_never_shows_an_image_that_is_still_loading(c: &Ctx) {
+    let box_only = json!({"expect": {"css": "#t"}});
+    for kind in ["image", "background", "mark", "first", "unsized"] {
+        let held = format!("/hold/{kind}.svg");
+        ok(&c.open(kind, &format!("/picture?{kind}"), json!([click("#b")])));
+        c.site.arrived(&format!("GET {held}"));
+        ok(&c.then(kind, json!([{"expect": {"css": "#far"}, "text": "Far"}])));
+        for steps in [json!([box_only]), json!([{"expect": {"css": "#p"}, "text": "Saved"}, box_only])] {
+            let reply = call(&c.engine, json!({"session": kind, "steps": steps, "deadline_ms": 700}));
+            fails(&reply, "image_loading");
+            assert_eq!(reply["error"]["waiting_for"], json!([c.site.url(&held)]), "{kind}");
+        }
+        let reply = thread::scope(|s| {
+            let run = s.spawn(|| c.then(kind, json!([box_only])));
+            c.site.release_all_held_requests(&format!("{kind}.svg"));
+            run.join().unwrap()
+        });
+        ok(&reply);
+        let ((width, height), rgb) = pixels(Path::new(reply["steps"][0]["shot"].as_str().unwrap()));
+        let middle = 3 * (height / 2 * width + width / 2) as usize;
+        assert_eq!(rgb[middle..middle + 3], [0, 0, 255], "{kind}");
+    }
+}
+
+fn a_loading_image_nobody_can_see_does_not_hold_a_check(c: &Ctx) {
+    c.site.release_all_held_requests("prefix.svg");
+    for kind in ["hidden", "clear", "zero", "clipped", "prefix"] {
+        ok(&c.open("unseen", &format!("/unseen?{kind}"), json!([click("#b")])));
+        c.site.arrived(if kind == "prefix" { "GET /hold/pre " } else { "GET /hold/unseen.svg" });
+        let steps = json!([{"expect": {"css": "#t"}}]);
+        let reply = call(&c.engine, json!({"session": "unseen", "steps": steps, "deadline_ms": 700}));
+        assert_eq!(reply["ok"], true, "{kind} {reply:#}");
+    }
+    c.site.release_all_held_requests("unseen.svg");
+    c.site.release_all_held_requests("pre");
+}
+
 fn busy(engine: &Engine, session: &str) -> bool {
     let status = engine.status();
     status["sessions"].as_array().unwrap().iter().any(|s| s["session"] == session && s["busy"] == true)
@@ -1148,6 +1209,8 @@ const CASES: &[Case] = &[
     ("a_client_that_leaves_takes_only_its_ephemeral_sessions", a_client_that_leaves_takes_only_its_ephemeral_sessions),
     ("a_click_waits_for_the_reloaded_page", a_click_waits_for_the_reloaded_page),
     ("opening_wins_over_a_reload_the_page_starts_itself", opening_wins_over_a_reload_the_page_starts_itself),
+    ("a_picture_never_shows_an_image_that_is_still_loading", a_picture_never_shows_an_image_that_is_still_loading),
+    ("a_loading_image_nobody_can_see_does_not_hold_a_check", a_loading_image_nobody_can_see_does_not_hold_a_check),
     ("a_lost_page_does_nothing_until_it_is_opened_again", a_lost_page_does_nothing_until_it_is_opened_again),
     ("a_claimed_session_never_expires_under_its_client", a_claimed_session_never_expires_under_its_client),
     ("many_sessions_each_keep_their_own_page", many_sessions_each_keep_their_own_page),

@@ -111,6 +111,8 @@ AgentTabs is in early development and drives Chromium only. Use it with trusted 
 
 An idle page stays open for 30 minutes, with its unsaved state. After that, or after a crash, calls do nothing and say why until you open the address again. Start each saved test from a reproducible state.
 
+A picture check waits for images that are still loading where it looks. It cannot see them in an iframe from another origin, in a closed shadow root or behind a canvas. There, check for text that appears once they are ready.
+
 ## Where we're headed
 
 Our [goal](docs/MISSION.md) is 100 coding agents testing their changes while your laptop stays responsive.

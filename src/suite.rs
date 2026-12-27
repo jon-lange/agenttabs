@@ -191,7 +191,7 @@ impl Suite<'_> {
         let err = &reply["error"];
         let kind = err["kind"].as_str().unwrap_or("daemon");
         let outcome = match kind {
-            "stale_build" | "uncertain" | "click_incomplete" | "unstable" => "unverified",
+            "stale_build" | "image_loading" | "uncertain" | "click_incomplete" | "unstable" => "unverified",
             "clipped" | "covered" | "not_painted" | "visual_change" | "not_found" | "hidden" | "still_present"
             | "text_mismatch" | "ambiguous" | "disabled" | "occluded" | "not_visible" | "not_editable"
             | "intercepted" | "moving" => "failed",

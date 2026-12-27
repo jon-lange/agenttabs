@@ -31,6 +31,7 @@ pub struct Tab {
     pub loaders_oldest_first: VecDeque<String>,
     pub problems: VecDeque<String>,
     pub inflight: HashMap<String, String>,
+    pub images: HashMap<String, String>,
     pub hits: HashMap<u64, Value>,
     pub dead: Option<String>,
 }
@@ -164,6 +165,9 @@ fn apply(tab: &mut Tab, method: &str, p: &Value) -> Option<(&'static str, Value)
             }
             if !matches!(p["type"].as_str(), Some("EventSource" | "WebSocket" | "Ping")) && tab.inflight.len() < 1000 {
                 tab.inflight.insert(text(&p["requestId"]), text(&p["request"]["url"]));
+                if p["type"] == "Image" {
+                    tab.images.entry(text(&p["requestId"])).or_insert_with(|| text(&p["request"]["url"]));
+                }
             }
         }
         "Network.responseReceived" => {
@@ -177,8 +181,10 @@ fn apply(tab: &mut Tab, method: &str, p: &Value) -> Option<(&'static str, Value)
         }
         "Network.loadingFinished" => {
             tab.inflight.remove(p["requestId"].as_str().unwrap_or(""));
+            tab.images.remove(p["requestId"].as_str().unwrap_or(""));
         }
         "Network.loadingFailed" => {
+            tab.images.remove(p["requestId"].as_str().unwrap_or(""));
             if let Some(url) = tab.inflight.remove(p["requestId"].as_str().unwrap_or(""))
                 && p["canceled"] != true
             {

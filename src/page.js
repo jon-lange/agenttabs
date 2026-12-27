@@ -355,6 +355,43 @@
     conceal();
     return { observed, target: describe(el), rect: { x: L + ox, y: T + oy, width: R - L, height: B - T }, fraction: total ? seen / total : 0, by, cover, words: rects, why, scroll: [scrollX, scrollY] };
   }
+  const withoutHash = (url, base) => { if (!URL.canParse(url, base)) return null; const u = new URL(url, base); u.hash = ''; return u.href; };
+  function imageUrlsOf(el) {
+    const tag = tagOf(el), urls = tag === 'image' ? [el.href.baseVal] : tag === 'video' ? [el.poster] : tag === 'input' ? [el.src] : [];
+    for (const pseudo of [null, '::before', '::after']) {
+      const s = windowOf(documentOf(el)).getComputedStyle(el, pseudo);
+      const css = [s.backgroundImage, s.borderImageSource, s.maskImage, s.listStyleImage, s.content].join();
+      if (css.includes('url(')) for (const [, url] of css.matchAll(/url\("((?:[^"\\]|\\.)*)"\)/g)) urls.push(url.replace(/\\(.)/g, '$1'));
+    }
+    return urls.map(url => url && withoutHash(url, el.baseURI));
+  }
+  function escapesClipping(el) {
+    for (let n = el; n; n = boxParentOf(n)) if (/absolute|fixed/.test(styleOf(n).position)) return true;
+    return false;
+  }
+  function imagesLoadingIn(requested, left, top, right, bottom) {
+    const urls = new Set();
+    for (const { root, elements } of roots()) {
+      if (!elements.length) continue;
+      const [ox, oy] = frameOffsetInTopViewport(elements[0]);
+      const overlaps = (l, t, r, b) => Math.min(r + ox, right) > Math.max(l + ox, left) && Math.min(b + oy, bottom) > Math.max(t + oy, top);
+      for (const el of elements) {
+        const box = el.getBoundingClientRect(), pending = tagOf(el) === 'img' && !el.complete;
+        const awaited = side => pending && el.computedStyleMap().get(side)?.value === 'auto' ? 1 : 0;
+        const r = { left: box.left, top: box.top, right: box.left + (box.width || awaited('width')), bottom: box.top + (box.height || awaited('height')) };
+        const canvas = el === root.body || el === root.documentElement;
+        if (!canvas && !overlaps(r.left, r.top, r.right, r.bottom)) continue;
+        const found = pending ? [el.src || el.srcset] : imageUrlsOf(el).filter(url => requested.includes(url));
+        if (!found.length || !shown(el)) continue;
+        if (!canvas && !escapesClipping(el)) {
+          const seen = clipOf(boxParentOf(el) || el, r).r;
+          if (!overlaps(seen.l, seen.t, seen.r, seen.b)) continue;
+        }
+        for (const url of found) urls.add(url);
+      }
+    }
+    return { urls: [...urls] };
+  }
   const animating = () => document.getAnimations().some(a => a.playState === 'running' && a.effect?.getComputedTiming().endTime !== Infinity);
   function outsideScrollableFrame(el) {
     const v = el.ownerDocument.defaultView, d = el.ownerDocument, r = el.getBoundingClientRect();
@@ -443,5 +480,5 @@
   const awaitBuild = (want, ms) => until(ms, last => build() === want && document.readyState === 'complete' ? { build: want } :
     last ? fail('stale_build', `expected build ${want}, but the page shows ${build() ?? 'no build marker'}`, { observed: build() }) : null);
 
-  globalThis.__at = { disarm: () => { armed = null; }, view, prep, expect, confirm, group, confirmGroup, value, awaitBuild, abort: () => { generation++; armed = null; } };
+  globalThis.__at = { disarm: () => { armed = null; }, view, prep, expect, confirm, group, confirmGroup, imagesLoadingIn, value, awaitBuild, abort: () => { generation++; armed = null; } };
 })();

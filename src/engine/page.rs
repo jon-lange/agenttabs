@@ -110,6 +110,7 @@ impl Run<'_> {
             let own_navigations = {
                 let mut tab = page.state.lock();
                 tab.inflight.clear();
+                tab.images.clear();
                 tab.own_navigations
             };
             let nav = self.command("Page.navigate", json!({"url": url}))?;

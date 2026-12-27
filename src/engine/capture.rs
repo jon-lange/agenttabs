@@ -1,9 +1,10 @@
-use super::state::Run;
+use super::state::{CANCELLATION_INTERVAL, Run, cancelled};
 use crate::visual::{self, Image};
 use crate::{Error, Result};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
@@ -48,7 +49,14 @@ impl Run<'_> {
             let batch =
                 self.ask(|ms| format!("__at.group({steps},{ms})")).map_err(|e| self.unmet(&steps[0], shot, e))?;
             let Some(seen) = batch["seen"].as_array() else { break };
+            if !self.images_loading_in(&batch["rect"])?.is_empty() {
+                break;
+            }
+            let requested = self.requested_images()?;
             let (png, origin) = self.capture(Some(&batch["rect"]))?;
+            if requested != self.requested_images()? && !self.images_loading_in(&batch["rect"])?.is_empty() {
+                break;
+            }
             if self.ask(|_| "__at.confirmGroup()".into())?["same"] != true {
                 if self.left().is_zero() {
                     break;
@@ -96,7 +104,14 @@ impl Run<'_> {
             if shot == "none" {
                 return Ok(json!({"observed": seen["observed"], "checked": "semantic"}));
             }
+            if self.waited_for_images_in(&seen["rect"])? {
+                continue;
+            }
+            let requested = self.requested_images()?;
             let (png, origin) = self.capture(Some(&seen["rect"]))?;
+            if requested != self.requested_images()? && self.waited_for_images_in(&seen["rect"])? {
+                continue;
+            }
             if self.ask(|_| format!("__at.confirm({spec})"))?["same"] != true {
                 if self.left().is_zero() {
                     return Err(Error::new("unstable", "the text kept changing while it was being photographed"));
@@ -131,6 +146,44 @@ impl Run<'_> {
                 out["golden"] = self.golden(Path::new(path), step["update_golden"] == true, &img)?;
             }
             return Ok(out);
+        }
+    }
+
+    fn requested_images(&self) -> Result<HashMap<String, String>> {
+        Ok(self.page()?.state.lock().images.clone())
+    }
+
+    fn images_loading_in(&self, rect: &Value) -> Result<Vec<Value>> {
+        let requested = self.requested_images()?;
+        if requested.is_empty() {
+            return Ok(Vec::new());
+        }
+        let requested = json!(requested.values().collect::<Vec<_>>());
+        let (x, y, w, h) = frame(rect);
+        let seen = self.ask(|_| format!("__at.imagesLoadingIn({requested},{x},{y},{},{})", x + w, y + h))?;
+        Ok(seen["urls"].as_array().cloned().unwrap_or_default())
+    }
+
+    fn waited_for_images_in(&self, rect: &Value) -> Result<bool> {
+        let page = self.page()?;
+        let before = self.requested_images()?;
+        let loading = self.images_loading_in(rect)?;
+        if loading.is_empty() {
+            return Ok(false);
+        }
+        loop {
+            let slice = (Instant::now() + CANCELLATION_INTERVAL).min(self.deadline.end);
+            if page.state.wait(slice, |t| (t.dead.is_some() || t.images != before).then_some(())).is_some() {
+                return Ok(true);
+            }
+            if self.stopped() {
+                return Err(cancelled());
+            }
+            if self.left().is_zero() {
+                return Err(Error::new("image_loading", "an image in this part of the page has not finished loading, so the picture would show an older state")
+                    .with("loading", json!(true))
+                    .with("waiting_for", json!(loading)));
+            }
         }
     }
 
