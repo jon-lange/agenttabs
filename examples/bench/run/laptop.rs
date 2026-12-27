@@ -2,7 +2,7 @@ use super::*;
 use cpu_time::ThreadTime;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const MODES: [&str; 3] = ["pw-pooled", "agenttabs", "agenttabs-parked"];
+const MODES: [&str; 4] = ["pw-stay", "agenttabs-stay", "pw-reload", "agenttabs-reload"];
 
 pub fn typist() {
     static STOP: AtomicBool = AtomicBool::new(false);
@@ -70,9 +70,9 @@ impl Foreground {
         self.keys[self.keys.len() * 95 / 100]
     }
 }
-fn trial(copy: &Path, mode: &str, seed: u64, a: &Value, plan: &Value) -> Value {
+fn trial(copy: &Path, mode: &str, seed: u64, a: &Value) -> Value {
     let mut rng = Rng::new(seed);
-    let servers: Vec<_> = (0..count(&a["agents"]))
+    let servers: Vec<_> = (0..count(&a["agents"]) + a["idle"].as_u64().unwrap() as usize)
         .map(|_| {
             let s = Preview::new(APP, Duration::ZERO);
             s.freeze();
@@ -82,13 +82,16 @@ fn trial(copy: &Path, mode: &str, seed: u64, a: &Value, plan: &Value) -> Value {
     let urls: Vec<_> = servers.iter().map(|s| &s.url).collect();
     let pauses: Vec<Vec<_>> = urls
         .iter()
-        .map(|_| (0..40).map(|_| rng.unit() * 2000. * num(&plan["swarm"]["mean_think_s"])).collect())
+        .enumerate()
+        .map(|(i, _)| {
+            let turns = if i < count(&a["agents"]) { 400 } else { 0 };
+            (0..turns).map(|_| rng.unit() * 2000. * num(&a["think"])).collect()
+        })
         .collect();
     let window = num(&a["window"]);
     let quiet = num(&a["quiet"]);
     let before = foreground(copy, quiet);
-    let park = plan["swarm"]["park_s"].to_string();
-    let daemon = (mode != "pw-pooled").then(|| Daemon::start(BIN, (mode == "agenttabs-parked").then_some(&park)));
+    let daemon = mode.starts_with("agenttabs").then(|| Daemon::start(BIN, None));
     let temp = tempfile::tempdir_in("/tmp").unwrap();
     let dir = daemon.as_ref().map_or(temp.path(), |d| d.dir.path());
     let mut roots: Vec<_> = daemon.iter().map(|d| d.child.id()).collect();
@@ -100,6 +103,7 @@ fn trial(copy: &Path, mode: &str, seed: u64, a: &Value, plan: &Value) -> Value {
         assert_eq!(lines.next().unwrap().unwrap(), "started");
         (p, lines)
     };
+    let opening = meter::snapshot(&roots, &mut Default::default()).cpu;
     let swap_before = swap();
     let (during, s, _) = meter::measure(&roots, 200, || foreground(copy, window));
     let swarm: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
@@ -108,13 +112,15 @@ fn trial(copy: &Path, mode: &str, seed: u64, a: &Value, plan: &Value) -> Value {
     drop(daemon);
     let after = foreground(copy, quiet);
     let phases = [&before, &during, &after];
-    let mut result = json!({"mode":mode,"seed":seed,"builds":(phases.map(|p| p.builds)),
+    let mut result = json!({"mode":mode,"seed":seed,"active":a["agents"],"idle":a["idle"],"builds":(phases.map(|p| p.builds)),
         "build_s":(phases.map(|p| round(p.build_s, 1000.))),
         "key_p95_ms":(phases.map(|p| round(p.key_p95(), 100.))),
         "build_slowdown":round(2. * during.build_s / (before.build_s + after.build_s) - 1., 1000.),
         "quiet_drift":round(after.build_s / before.build_s - 1., 1000.),
         "keystroke_p95_added_ms":round(during.key_p95() - (before.key_p95() + after.key_p95()) / 2., 100.),
-        "swap_growth_mib":round(growth, 10.),"swarm_cpu_s":round(num(&s["cpu_s"]), 10.),
+        "swap_growth_mib":round(growth, 10.),"swarm_cpu_s":round(num(&s["cpu_s"]), 1000.),
+        "cpu_ms_per_check":round(num(&s["cpu_s"]) * 1000. / num(&swarm["verified"]), 100.),
+        "open_cpu_ms_per_page":round(opening * 1000. / urls.len() as f64, 10.),
         "swarm_mean_mib":round(num(&s["mean_mib"]), 1.),"swarm_peak_mib":round(num(&s["peak_mib"]), 1.)});
     result.as_object_mut().unwrap().extend(swarm.as_object().unwrap().clone());
     result
@@ -122,7 +128,7 @@ fn trial(copy: &Path, mode: &str, seed: u64, a: &Value, plan: &Value) -> Value {
 pub fn run() {
     let plan: Value = serde_json::from_str(include_str!("../../../bench/laptop.json")).unwrap();
     let a = args(
-        json!({"agents":plan["swarm"]["agents"],"trials":5,"window":plan["swarm"]["window_s"],"quiet":plan["foreground"]["quiet_s"],"seed":1}),
+        json!({"agents":plan["swarm"]["agents"],"idle":0,"think":plan["swarm"]["mean_think_s"],"trials":5,"window":plan["swarm"]["window_s"],"quiet":plan["foreground"]["quiet_s"],"seed":1}),
     );
     let copy = tempfile::tempdir_in("/private/var/tmp").unwrap();
     assert!(
@@ -139,7 +145,7 @@ pub fn run() {
     let mut rows = vec![];
     for i in 0..count(&a["trials"]) {
         for mode in rng.order(MODES.to_vec()) {
-            let row = trial(copy.path(), mode, seed * 1000 + i as u64, &a, &plan);
+            let row = trial(copy.path(), mode, seed * 1000 + i as u64, &a);
             println!("{row}");
             rows.push(row);
         }

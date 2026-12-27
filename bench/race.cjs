@@ -8,6 +8,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const m = require('./manifest.json');
 const { mode, dir, browser, clients, keep, urls, pauses, window_ms: windowMs } = JSON.parse(fs.readFileSync(process.argv[2]));
 const launch = { executablePath: browser, headless: m.headless, chromiumSandbox: m.sandbox };
+const reload = mode.endsWith('-reload');
 const agentBrowserBinary = () => fs.realpathSync('node_modules/agent-browser/bin/agent-browser-darwin-arm64');
 const args = ['--window-size=1280,720', '--force-device-scale-factor=1'];
 const lines = stream => createInterface({ input: stream })[Symbol.asyncIterator]();
@@ -37,7 +38,9 @@ async function openPage(b, j) {
 async function playwright(b, j) {
   let page;
   try {
-    page = openPages.get(j.client) ?? await openPage(b, j);
+    page = openPages.get(j.client);
+    if (!page) page = await openPage(b, j);
+    else if (reload) await page.goto(j.url);
     await page.fill(m.field, j.name);
     await page.click(m.button);
     await page.waitForFunction(([selector, text]) => {
@@ -64,7 +67,7 @@ async function socketClient() {
   let opened = false;
   return async j => {
     const session = urls ? 'a' + j.client : keep ? 'kept' + j.client : j.name;
-    const url = !urls && keep && opened ? {} : { url: j.url };
+    const url = keep && opened && !reload ? {} : { url: j.url };
     opened = true;
     try {
       const r = await ask({ session, ephemeral: true, ...url, steps: [
@@ -229,8 +232,18 @@ async function main() {
 }
 
 async function laptop() {
-  const b = mode === "pw-pooled" && await require("playwright").chromium.launch(launch);
+  const b = mode.startsWith("pw-") && await require("playwright").chromium.launch(launch);
   const check = b ? urls.map(() => j => playwright(b, j)) : await Promise.all(urls.map(socketClient));
+  const job = (i, turn) => {
+    const name = `a${i}t${turn}g`;
+    return { name, client: i, url: urls[i], expected: m.prefix + name };
+  };
+  const unopened = [...urls.keys()];
+  await Promise.all(Array.from({ length: 10 }, async () => {
+    for (let i; (i = unopened.shift()) !== undefined;) {
+      if (!await check[i](job(i, 'open'))) throw Error('could not open preview ' + i);
+    }
+  }));
   const start = performance.now();
   const ms = [];
   let failed = 0;
@@ -240,8 +253,7 @@ async function laptop() {
       if (performance.now() - start + pause > windowMs) break;
       await sleep(pause);
       const asked = performance.now();
-      const name = `a${i}t${turn}g`;
-      const ok = await check[i]({ name, client: i, url: urls[i], expected: m.prefix + name }).catch(() => false);
+      const ok = await check[i](job(i, turn)).catch(() => false);
       ms.push(performance.now() - asked);
       failed += !ok;
     }
